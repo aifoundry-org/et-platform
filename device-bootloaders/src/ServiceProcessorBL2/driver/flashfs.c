@@ -1280,7 +1280,7 @@ int flash_fs_get_boot_counters(uint32_t *attempted_boot_counter, uint32_t *compl
 *
 ***********************************************************************/
 
-int flash_fs_increment_completed_boot_count(void)
+static int increment_boot_counter(uint32_t half_offset, const char *name)
 {
     uint32_t partition_address;
     uint32_t region_index;
@@ -1290,6 +1290,7 @@ int flash_fs_increment_completed_boot_count(void)
     uint32_t bit_offset = 0;
     uint32_t page_address;
     uint8_t mask;
+    uint8_t *counter_page;
 
     if (0 == sg_flash_fs_bl2_info.active_partition)
     {
@@ -1310,38 +1311,78 @@ int flash_fs_increment_completed_boot_count(void)
                          .regions_table[region_index]
                          .region_offset *
                      FLASH_PAGE_SIZE;
-
     counter_data_address = (uint32_t)(partition_address + region_address);
 
+    /* Always work on a fresh copy of the counters page: the copy inherited from the ROM/BL1
+       may be stale (and is not refreshed by the attempted-counter increment below). */
+    counter_page = sg_flash_fs_bl2_info.partition_info[sg_flash_fs_bl2_info.active_partition]
+                       .boot_counters_region_data.b;
+    if (0 != spi_flash_normal_read(sg_flash_fs_bl2_info.flash_id, counter_data_address,
+                                   counter_page, FLASH_PAGE_SIZE))
+    {
+        MESSAGE_ERROR("increment_boot_counter: error reading boot counter region!\n");
+        return ERROR_SPI_FLASH_NORMAL_RD_FAILED;
+    }
+
+    /* The attempted counter lives in the first half of the page, the completed counter in the
+       second half. Offsets returned by find_first_set_bit_offset() are relative to the half
+       being searched, so every access below is based at counter_page + half_offset. */
     if (0 != find_first_set_bit_offset(
                  &increment_offset, &bit_offset,
-                 sg_flash_fs_bl2_info.partition_info[sg_flash_fs_bl2_info.active_partition]
-                         .boot_counters_region_data.ull +
-                     ULL_PER_PAGE / 2,
+                 (const unsigned long long *)(counter_page + half_offset),
                  ULL_PER_PAGE / 2))
     {
-        MESSAGE_ERROR("flash_fs_increment_completed_boot_counter: \
-                        attempted counter region is full!\n");
+        MESSAGE_ERROR("increment_boot_counter: %s counter region is full!\n", name);
         return ERROR_SPI_FLASH_BOOT_COUNTER_REGION_FULL;
     }
 
     page_address = increment_offset & 0xFFFFFFF0u;
-    Log_Write(LOG_LEVEL_DEBUG, "page_address: 0x%x\n", page_address);
+    Log_Write(LOG_LEVEL_DEBUG, "increment_boot_counter(%s): page_address: 0x%x\n", name,
+              page_address);
     mask = (uint8_t) ~(1u << bit_offset);
-
-    sg_flash_fs_bl2_info.partition_info[sg_flash_fs_bl2_info.active_partition]
-        .boot_counters_region_data.b[increment_offset] &= mask;
+    counter_page[half_offset + increment_offset] &= mask;
 
     if (0 != spi_flash_page_program(sg_flash_fs_bl2_info.flash_id,
-                                    counter_data_address + page_address + FLASH_PAGE_SIZE / 2,
-                                    sg_flash_fs_bl2_info
-                                            .partition_info[sg_flash_fs_bl2_info.active_partition]
-                                            .boot_counters_region_data.b +
-                                        page_address,
-                                    16))
+                                    counter_data_address + half_offset + page_address,
+                                    counter_page + half_offset + page_address, 16))
     {
-        MESSAGE_ERROR("flash_fs_increment_completed_boot_counter: spi_flash_program() failed!\n");
+        MESSAGE_ERROR("increment_boot_counter: spi_flash_program() failed!\n");
         return ERROR_SPI_FLASH_PP_FAILED;
+    }
+
+    return 0;
+}
+
+int flash_fs_increment_completed_boot_count(void)
+{
+    return increment_boot_counter(FLASH_PAGE_SIZE / 2, "completed");
+}
+
+int flash_fs_increment_attempted_boot_count(void)
+{
+    return increment_boot_counter(0, "attempted");
+}
+
+int flash_fs_increment_attempted_boot_count_if_needed(void)
+{
+    uint32_t attempted = 0;
+    uint32_t completed = 0;
+    int status;
+
+    status = flash_fs_get_boot_counters(&attempted, &completed);
+    if (status != 0)
+    {
+        return status;
+    }
+
+    /* The SP ROM is expected to bump the attempted counter before loading BL1 (which would leave
+       attempted == completed + 1 here). If it did not (e.g. the ROM could not access the SPI
+       flash, as seen on some boards: "spi_controller_command(RDID) failed"), do it now so that
+       attempted/completed stay in lock-step and DM_CMD_GET_FIRMWARE_BOOT_STATUS is meaningful. */
+    if (attempted <= completed)
+    {
+        Log_Write(LOG_LEVEL_INFO, "Attempted boot counter not bumped by ROM, incrementing it.\n");
+        return flash_fs_increment_attempted_boot_count();
     }
 
     return 0;

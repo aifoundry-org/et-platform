@@ -156,6 +156,13 @@ int flash_fs_increment_completed_boot_count(void);
 */
 int flash_fs_increment_attempted_boot_count(void);
 
+/*! \fn int flash_fs_increment_attempted_boot_count_if_needed(void)
+    \brief Increments the attempted boot counter unless the ROM already did so for this boot
+*       (i.e. unless attempted > completed).
+    \return The function call status, pass/fail.
+*/
+int flash_fs_increment_attempted_boot_count_if_needed(void);
+
 /*! \fn int flash_fs_get_manufacturer_name(char *mfg_name, size_t size)
     \brief This function returns ET-SOC manufacturer name.
     \param mfg_name - manufacturer name
