@@ -828,6 +828,16 @@ void bl2_main(const SERVICE_PROCESSOR_BL1_DATA_t *bl1_data)
     status = flash_fs_init(&g_service_processor_bl2_data.flash_fs_bl2_info);
     ASSERT_FATAL(status == STATUS_SUCCESS, "flash_fs_init() failed!")
 
+#if !FAST_BOOT
+    // Make sure this boot attempt is accounted for (the ROM may not have done it); the completed
+    // counter is incremented at the end of taskMain once SP and minions are up.
+    status = flash_fs_increment_attempted_boot_count_if_needed();
+    if (status != STATUS_SUCCESS)
+    {
+        Log_Write(LOG_LEVEL_ERROR, "Failed to increment the attempted boot counter! (%d)\n", status);
+    }
+#endif
+
     // Create Main RTOS task and launch Scheduler
     Log_Write(LOG_LEVEL_CRITICAL, "Starting RTOS...\n");
     gs_taskHandleMain = xTaskCreateStatic(taskMain, "Main Task", MAIN_TASK_STACK_SIZE, NULL, 1,
