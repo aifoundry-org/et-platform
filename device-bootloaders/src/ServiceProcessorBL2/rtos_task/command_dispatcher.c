@@ -150,6 +150,7 @@ static inline int8_t pc_vq_process_pending_command(vq_cb_t *vq_cached, vq_cb_t *
             case DM_CMD_SET_FREQUENCY:
             case DM_CMD_SET_MODULE_VOLTAGE:
             case DM_CMD_GET_MODULE_TEMPERATURE_THRESHOLDS ... DM_CMD_GET_MODULE_RESIDENCY_POWER_STATES:
+            case DM_CMD_GET_ASIC_PVT_SAMPLES:
                 thermal_power_monitoring_process(tag_id, msg_id, (void *)buffer);
                 break;
             case DM_CMD_SET_PCIE_RESET ... DM_CMD_SET_PCIE_RETRAIN_PHY:

@@ -1543,4 +1543,55 @@ struct device_mgmt_set_vmin_lut_cmd_t
     struct asset_info_t vmin_lut;       /**< LUT frequency/voltage values */
 } __attribute__((packed, aligned(8)));
 
+/*! \def PVT_SAMPLES_MAX_WORDS
+    \brief Max 16-bit words of sample data per DM_CMD_GET_ASIC_PVT_SAMPLES response
+    (keeps the response <= 512 B SP->Host CQ element).
+*/
+#define PVT_SAMPLES_MAX_WORDS 234
+
+/*! \struct pvt_samples_req_t
+    \brief Selection of sensors for DM_CMD_GET_ASIC_PVT_SAMPLES
+*/
+struct pvt_samples_req_t
+{
+    pvt_sample_group_e group; /**< enum PVT_SAMPLE_GROUP */
+    uint8_t first;            /**< first entry (shire index within the group) */
+    uint8_t count;            /**< number of entries; clipped by the device to what fits */
+    uint8_t pad[5];           /**< Padding for alignment */
+} __attribute__((packed));
+
+/*! \struct pvt_samples_t
+    \brief Disaggregated PVT samples
+*/
+struct pvt_samples_t
+{
+    pvt_sample_group_e group;  /**< group that was sampled */
+    uint8_t first;             /**< first entry returned */
+    uint8_t count;             /**< entries returned */
+    uint8_t stride;            /**< 16-bit words per entry */
+    uint8_t total;             /**< total entries available in this group */
+    uint8_t ts_resolution;     /**< TS code width: 0 = 12-bit, 1 = 10-bit, 2 = 8-bit (PVT_TS_RESOLUTION) */
+    uint8_t pad[2];            /**< Padding for alignment */
+    uint64_t fault_mask;       /**< bit (first+i) set if entry i could not be sampled (data zeroed) */
+    uint16_t data[PVT_SAMPLES_MAX_WORDS]; /**< count*stride words, entry-major */
+} __attribute__((packed));
+
+/*! \struct device_mgmt_pvt_samples_cmd_t
+    \brief Command to request disaggregated PVT samples
+*/
+struct device_mgmt_pvt_samples_cmd_t
+{
+    dev_mgmt_cmd_header_t command_info; /**< Command header */
+    struct pvt_samples_req_t req;       /**< Sensor selection */
+} __attribute__((packed, aligned(8)));
+
+/*! \struct device_mgmt_pvt_samples_rsp_t
+    \brief Response with disaggregated PVT samples
+*/
+struct device_mgmt_pvt_samples_rsp_t
+{
+    struct dev_mgmt_rsp_header_t rsp_hdr; /**< Response header */
+    struct pvt_samples_t samples;         /**< Samples */
+} __attribute__((packed, aligned(8)));
+
 #endif /* ET_DEVICE_MGMT_API_RPC_TYPES_H */
