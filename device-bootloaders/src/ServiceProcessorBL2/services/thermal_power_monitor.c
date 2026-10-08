@@ -12,6 +12,8 @@
 /***********************************************************************/
 
 #include "bl2_thermal_power_monitor.h"
+#include "bl2_pvt_controller.h"
+#include <string.h>
 #include "minion_configuration.h"
 #include <hwinc/hpdpll_modes_config.h>
 #include <hwinc/lvdpll_modes_config.h>
@@ -919,6 +921,124 @@ static void pwr_svc_set_module_frequency(tag_id_t tag_id, uint64_t req_start_tim
     }
 }
 
+
+/************************************************************************
+*
+*   FUNCTION
+*
+*       pwr_svc_get_asic_pvt_samples
+*
+*   DESCRIPTION
+*
+*       Returns disaggregated (per-shire) PVT temperature / process /
+*       voltage samples straight from the on-die PVT controllers. Pure
+*       register reads, no PMIC/I2C involvement.
+*
+***********************************************************************/
+static int pvt_samples_fill_entry(pvt_sample_group_e group, uint8_t idx, uint16_t *out)
+{
+    int status = 0;
+    switch (group)
+    {
+        case PVT_SAMPLE_GROUP_MINSHIRE_TS:
+            status = pvt_get_min_shire_ts_raw((PVTC_MINSHIRE_e)idx, (TS_Sample *)out);
+            break;
+        case PVT_SAMPLE_GROUP_MINSHIRE_PD:
+            status = pvt_get_min_shire_pd_sample((PVTC_MINSHIRE_e)idx, (PD_Sample *)out);
+            break;
+        case PVT_SAMPLE_GROUP_MINSHIRE_VM:
+            status = pvt_get_min_shire_vm_sample((PVTC_MINSHIRE_e)idx, (MinShire_VM_sample *)out);
+            break;
+        case PVT_SAMPLE_GROUP_MEMSHIRE_VM:
+            status = pvt_get_memshire_vm_sample((PVTC_MEMSHIRE_e)idx, (MemShire_VM_sample *)out);
+            break;
+        case PVT_SAMPLE_GROUP_IOSHIRE: {
+            int s1 = pvt_get_ioshire_ts_raw((TS_Sample *)out);
+            int s2 = pvt_get_ioshire_pd_sample((PD_Sample *)(out + 3));
+            int s3 = pvt_get_ioshire_vm_sample((IOShire_VM_sample *)(out + 6));
+            status = s1 ? s1 : (s2 ? s2 : s3);
+            break;
+        }
+        case PVT_SAMPLE_GROUP_PSHIRE_VM:
+            status = pvt_get_pshire_vm_sample((PShire_VM_sample *)out);
+            break;
+        default:
+            status = -1;
+            break;
+    }
+    return status;
+}
+
+static void pwr_svc_get_asic_pvt_samples(uint16_t tag, uint64_t req_start_time, void *buffer)
+{
+    static struct device_mgmt_pvt_samples_rsp_t dm_rsp; /* ~0.5 KB, keep off the task stack */
+    const struct device_mgmt_pvt_samples_cmd_t *cmd = (const struct device_mgmt_pvt_samples_cmd_t *)buffer;
+    int32_t status = STATUS_SUCCESS;
+    uint8_t stride = 0;
+    uint8_t total = 0;
+    uint8_t group = cmd->req.group;
+    uint8_t first = cmd->req.first;
+    uint8_t count = cmd->req.count;
+
+    memset(&dm_rsp.samples, 0, sizeof(dm_rsp.samples));
+
+    switch (group)
+    {
+        case PVT_SAMPLE_GROUP_MINSHIRE_TS: stride = 3; total = PVTC_MINION_SHIRE_NUM; break;
+        case PVT_SAMPLE_GROUP_MINSHIRE_PD: stride = 3; total = PVTC_MINION_SHIRE_NUM; break;
+        case PVT_SAMPLE_GROUP_MINSHIRE_VM: stride = 9; total = PVTC_MINION_SHIRE_NUM; break;
+        case PVT_SAMPLE_GROUP_MEMSHIRE_VM: stride = 6; total = PVTC_MEM_SHIRE_NUM; break;
+        case PVT_SAMPLE_GROUP_IOSHIRE: stride = 15; total = 1; break;
+        case PVT_SAMPLE_GROUP_PSHIRE_VM: stride = 6; total = 1; break;
+        case PVT_SAMPLE_GROUP_HILO_RESET:
+            status = pvt_hilo_reset();
+            stride = 0; total = 0; count = 0;
+            break;
+        default:
+            status = THERMAL_PWR_MGMT_PVT_ACCESS_FAILED;
+            count = 0;
+            break;
+    }
+
+    if (first > total)
+    {
+        first = total;
+    }
+    if ((uint32_t)first + count > total)
+    {
+        count = (uint8_t)(total - first);
+    }
+    if (stride && count > PVT_SAMPLES_MAX_WORDS / stride)
+    {
+        count = (uint8_t)(PVT_SAMPLES_MAX_WORDS / stride);
+    }
+
+    for (uint8_t i = 0; i < count; i++)
+    {
+        uint16_t *out = &dm_rsp.samples.data[i * stride];
+        if (0 != pvt_samples_fill_entry(group, (uint8_t)(first + i), out))
+        {
+            memset(out, 0, (size_t)stride * sizeof(uint16_t));
+            dm_rsp.samples.fault_mask |= (1ULL << (first + i));
+        }
+    }
+
+    dm_rsp.samples.group = group;
+    dm_rsp.samples.first = first;
+    dm_rsp.samples.count = count;
+    dm_rsp.samples.stride = stride;
+    dm_rsp.samples.total = total;
+    dm_rsp.samples.ts_resolution = PVT_TS_RESOLUTION; /* 0/1/2 = 12/10/8-bit TS codes */
+
+    FILL_RSP_HEADER(dm_rsp, tag, DM_CMD_GET_ASIC_PVT_SAMPLES, timer_get_ticks_count() - req_start_time,
+                    status);
+
+    if (STATUS_SUCCESS != SP_Host_Iface_CQ_Push_Cmd((char *)&dm_rsp, sizeof(dm_rsp)))
+    {
+        Log_Write(LOG_LEVEL_ERROR, "pwr_svc_get_asic_pvt_samples: Cqueue push error!\n");
+    }
+}
+
 /************************************************************************
 *
 *   FUNCTION
@@ -988,6 +1108,10 @@ void thermal_power_monitoring_process(tag_id_t tag_id, msg_id_t msg_id, void *bu
                 (struct device_mgmt_throttle_residency_cmd_t *)buffer;
             pwr_svc_get_module_residency_throttle_states(
                 tag_id, req_start_time, throttle_residency_cmd->pwr_throttle_state);
+            break;
+        }
+        case DM_CMD_GET_ASIC_PVT_SAMPLES: {
+            pwr_svc_get_asic_pvt_samples(tag_id, req_start_time, buffer);
             break;
         }
         case DM_CMD_GET_MODULE_RESIDENCY_POWER_STATES: {

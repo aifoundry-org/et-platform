@@ -542,6 +542,22 @@ int pvt_get_min_shire_ts_sample(PVTC_MINSHIRE_e min_id, TS_Sample *ts_sample);
 */
 int pvt_get_ioshire_ts_sample(TS_Sample *ts_sample);
 
+/*! \fn int pvt_get_min_shire_ts_raw(PVTC_MINSHIRE_e min_id, TS_Sample *ts_sample)
+    \brief Raw 12-bit TS codes for a Minion Shire (no degC conversion):
+*       degC = (PVT_TS_G_PARAMETER + PVT_TS_H_PARAMETER * code / PVT_TS_CAL5_PARAMETER - PVT_TS_H_PARAMETER / 2) / 1000
+    \param min_id Minion Shire ID
+    \param ts_sample current/high/low codes
+    \return Status indicating success or negative error
+*/
+int pvt_get_min_shire_ts_raw(PVTC_MINSHIRE_e min_id, TS_Sample *ts_sample);
+
+/*! \fn int pvt_get_ioshire_ts_raw(TS_Sample *ts_sample)
+    \brief Raw 12-bit TS codes for the IOShire (no degC conversion)
+    \param ts_sample current/high/low codes
+    \return Status indicating success or negative error
+*/
+int pvt_get_ioshire_ts_raw(TS_Sample *ts_sample);
+
 /*! \fn int pvt_get_min_shire_pd_sample(PVTC_MINSHIRE_e min_id, PD_Sample *pd_sample)
     \brief This function gets PD sample for Minion Shire
     \param min_id Minion Shire ID

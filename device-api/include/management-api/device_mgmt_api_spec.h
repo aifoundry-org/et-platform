@@ -114,6 +114,7 @@ enum DM_CMD
     DM_CMD_GET_FRU = 71,                                /**<  */
     DM_CMD_SET_VMIN_LUT = 72,                           /**<  */
     DM_CMD_GET_VMIN_LUT = 73,                           /**<  */
+    DM_CMD_GET_ASIC_PVT_SAMPLES = 74,                   /**< Disaggregated PVT (temp/process/voltage) samples */
     DM_CMD_MDI_BEGIN = 128,                             /**<  */
     DM_CMD_MDI_SELECT_HART = 128,                       /**<  */
     DM_CMD_MDI_UNSELECT_HART = 129,                     /**<  */
@@ -295,6 +296,23 @@ enum ACTIVE_POWER_MANAGEMENT
     ACTIVE_POWER_MANAGEMENT_TURN_OFF = 0, /**<  */
     ACTIVE_POWER_MANAGEMENT_TURN_ON = 1,  /**<  */
     ACTIVE_POWER_MANAGEMENT_INVALID = 2,  /**<  */
+};
+
+typedef uint8_t pvt_sample_group_e;
+/*! \enum PVT_SAMPLE_GROUP
+    \brief Sensor group selector for DM_CMD_GET_ASIC_PVT_SAMPLES
+*/
+enum PVT_SAMPLE_GROUP
+{
+    PVT_SAMPLE_GROUP_MINSHIRE_TS = 0, /**< Minion Shire temperature sensors, 3 words/entry: current, high, low as RAW
+                                           TS codes (12-bit, RUN_1 mode): degC = (57400 + 249400*code/4096 - 124700)/1000 */
+    PVT_SAMPLE_GROUP_MINSHIRE_PD = 1, /**< Minion Shire process detectors, 3 words/entry: current, high, low (raw) */
+    PVT_SAMPLE_GROUP_MINSHIRE_VM = 2, /**< Minion Shire voltage monitors, 9 words/entry: sram, noc, mnn x (cur,hi,lo) (mV) */
+    PVT_SAMPLE_GROUP_MEMSHIRE_VM = 3, /**< Mem Shire voltage monitors, 6 words/entry: ms, noc x (cur,hi,lo) (mV) */
+    PVT_SAMPLE_GROUP_IOSHIRE = 4,     /**< IO Shire, 1 entry of 15 words: ts(3, raw codes), pd(3), vm noc/0p75/mxn (9) */
+    PVT_SAMPLE_GROUP_PSHIRE_VM = 5,   /**< PCIe Shire voltage monitors, 1 entry of 6 words: pshr, noc x (cur,hi,lo) */
+    PVT_SAMPLE_GROUP_HILO_RESET = 6,  /**< Reset all high/low latches; no data returned */
+    PVT_SAMPLE_GROUP_MAX = 7,         /**<  */
 };
 
 typedef uint8_t mdi_hart_selection_flag_e;

@@ -615,7 +615,8 @@ static uint16_t pvt_vm_conversion(uint16_t vm_sample)
     return result;
 }
 
-static int pvt_get_ts_data(uint8_t pvt_id, uint8_t ts_id, TS_Sample *ts_sample)
+/* Raw 12-bit TS codes (current + hi/lo latches), no unit conversion. */
+static int pvt_get_ts_raw(uint8_t pvt_id, uint8_t ts_id, TS_Sample *ts_sample)
 {
     uint32_t sample_data;
     uint32_t hilo;
@@ -631,15 +632,46 @@ static int pvt_get_ts_data(uint8_t pvt_id, uint8_t ts_id, TS_Sample *ts_sample)
         return ERROR_PVT_SAMPLE_FAULT;
     }
 
-    ts_sample->current =
-        pvt_ts_conversion(TS_PD_INDIVIDUAL_IP_SDIF_DATA_SAMPLE_DATA_GET(sample_data));
+    ts_sample->current = (int16_t)TS_PD_INDIVIDUAL_IP_SDIF_DATA_SAMPLE_DATA_GET(sample_data);
 
     hilo = pReg_Pvtc[pvt_id]->ts.ts_individual[ts_id].smpl_hilo;
 
-    ts_sample->high = pvt_ts_conversion((uint16_t)TS_PD_INDIVIDUAL_IP_SMPL_HILO_SMPL_HI_GET(hilo));
-    ts_sample->low = pvt_ts_conversion(TS_PD_INDIVIDUAL_IP_SMPL_HILO_SMPL_LO_GET(hilo));
+    ts_sample->high = (int16_t)TS_PD_INDIVIDUAL_IP_SMPL_HILO_SMPL_HI_GET(hilo);
+    ts_sample->low = (int16_t)TS_PD_INDIVIDUAL_IP_SMPL_HILO_SMPL_LO_GET(hilo);
 
     return 0;
+}
+
+/* Existing behaviour: codes converted to whole degrees C. */
+static int pvt_get_ts_data(uint8_t pvt_id, uint8_t ts_id, TS_Sample *ts_sample)
+{
+    int status = pvt_get_ts_raw(pvt_id, ts_id, ts_sample);
+
+    if (status == 0)
+    {
+        ts_sample->current = pvt_ts_conversion((uint16_t)ts_sample->current);
+        ts_sample->high = pvt_ts_conversion((uint16_t)ts_sample->high);
+        ts_sample->low = pvt_ts_conversion((uint16_t)ts_sample->low);
+    }
+
+    return status;
+}
+
+int pvt_get_min_shire_ts_raw(PVTC_MINSHIRE_e min_id, TS_Sample *ts_sample)
+{
+    if (min_id > PVTC_MAX_MINSHIRE_ID)
+    {
+        return ERROR_PVT_MINION_ID_OUT_OF_RANGE;
+    }
+
+    return pvt_get_ts_raw((uint8_t)(min_id / PVTC_TS_NUM), (uint8_t)(min_id % PVTC_TS_NUM),
+                          ts_sample);
+}
+
+int pvt_get_ioshire_ts_raw(TS_Sample *ts_sample)
+{
+    return pvt_get_ts_raw(PVTC_IOSHIRE_TS_PD_ID / PVTC_TS_NUM, PVTC_IOSHIRE_TS_PD_ID % PVTC_TS_NUM,
+                          ts_sample);
 }
 
 int pvt_get_min_shire_ts_sample(PVTC_MINSHIRE_e min_id, TS_Sample *ts_sample)
