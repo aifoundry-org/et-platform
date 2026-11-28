@@ -152,12 +152,14 @@ struct et_cqueue {
  * @sqs: Array of SQs
  * @hp_sqs: Array of HPSQs
  * @cqs: Array of CQs
+ * @poll_work: Periodic SQ/CQ poll work used when queue interrupts are polled
  */
 struct et_vq_data {
 	struct et_vq_common vq_common;
 	struct et_squeue *sqs;
 	struct et_squeue *hp_sqs;
 	struct et_cqueue *cqs;
+	struct delayed_work poll_work;
 };
 
 ssize_t et_squeue_copy_from_user(struct et_pci_dev *et_dev, bool is_mgmt,

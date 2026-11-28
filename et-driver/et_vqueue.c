@@ -17,6 +17,9 @@
 #include "et_pci_dev.h"
 #include "et_vqueue.h"
 
+/* Queue poll period (1 jiffy) when operating in single-MSI mode */
+#define ET_IRQ_POLL_PERIOD_JIFFIES 1
+
 /**
  * create_msg_node() - Performs memory allocations to create the message node
  * @msg_size: Size of message to be saved in the message node
@@ -169,6 +172,15 @@ bool et_cqueue_msg_available(struct et_cqueue *cq)
 	return !!(msg);
 }
 
+static void et_sq_schedule_work(struct et_squeue *sqs)
+{
+	int i;
+	struct et_vq_common *vq_common = sqs[0].vq_common;
+
+	for (i = 0; i < vq_common->sq_count; i++)
+		queue_work(vq_common->sq_workqueue, &sqs[i].isr_work);
+}
+
 /**
  * et_pcie_sq_isr() - SQ interrupt service routine
  * @sq_id: Base address of SQ information / SQ[0] address
@@ -178,13 +190,7 @@ bool et_cqueue_msg_available(struct et_cqueue *cq)
  */
 static irqreturn_t et_pcie_sq_isr(int irq, void *sq_id)
 {
-	int i;
-	struct et_squeue *sqs = (struct et_squeue *)sq_id;
-	struct et_vq_common *vq_common = sqs[0].vq_common;
-
-	for (i = 0; i < vq_common->sq_count; i++)
-		queue_work(vq_common->sq_workqueue, &sqs[i].isr_work);
-
+	et_sq_schedule_work((struct et_squeue *)sq_id);
 	return IRQ_HANDLED;
 }
 
@@ -237,6 +243,15 @@ update_sq_bitmap:
 	mutex_unlock(&sq->vq_common->sq_bitmap_mutex);
 }
 
+static void et_cq_schedule_work(struct et_cqueue *cqs)
+{
+	int i;
+	struct et_vq_common *vq_common = cqs[0].vq_common;
+
+	for (i = 0; i < vq_common->cq_count; i++)
+		queue_work(vq_common->cq_workqueue, &cqs[i].isr_work);
+}
+
 /**
  * et_pcie_cq_isr() - CQ interrupt service routine
  * @sq_id: Base address of CQ information / CQ[0] address
@@ -246,14 +261,30 @@ update_sq_bitmap:
  */
 static irqreturn_t et_pcie_cq_isr(int irq, void *cq_id)
 {
-	int i;
-	struct et_cqueue *cqs = (struct et_cqueue *)cq_id;
-	struct et_vq_common *vq_common = cqs[0].vq_common;
-
-	for (i = 0; i < vq_common->cq_count; i++)
-		queue_work(vq_common->cq_workqueue, &cqs[i].isr_work);
-
+	et_cq_schedule_work((struct et_cqueue *)cq_id);
 	return IRQ_HANDLED;
+}
+
+static inline bool et_irq_is_polled(const struct et_pci_dev *et_dev)
+{
+	return et_dev->num_irq_vecs < ET_MAX_MSI_VECS;
+}
+
+static inline int et_irq_vector(const struct et_pci_dev *et_dev,
+				unsigned long vec_idx)
+{
+	return pci_irq_vector(et_dev->pdev,
+			      et_irq_is_polled(et_dev) ? 0 : vec_idx);
+}
+
+static void et_vq_poll_work(struct work_struct *work)
+{
+	struct et_vq_data *vq_data = container_of(
+		to_delayed_work(work), struct et_vq_data, poll_work);
+
+	et_sq_schedule_work(vq_data->sqs);
+	et_cq_schedule_work(vq_data->cqs);
+	schedule_delayed_work(&vq_data->poll_work, ET_IRQ_POLL_PERIOD_JIFFIES);
 }
 
 /**
@@ -437,8 +468,8 @@ static ssize_t et_squeue_init_all(struct et_pci_dev *et_dev, bool is_mgmt)
 		flush_workqueue(vq_data->vq_common.sq_workqueue);
 	}
 
-	rv = request_irq(pci_irq_vector(et_dev->pdev, vec_idx), et_pcie_sq_isr,
-			 0,
+	rv = request_irq(et_irq_vector(et_dev, vec_idx), et_pcie_sq_isr,
+			 et_irq_is_polled(et_dev) ? IRQF_SHARED : 0,
 			 devm_kasprintf(&et_dev->pdev->dev, GFP_KERNEL,
 					"%s%d_irq%ld", is_mgmt ? "mgmt" : "ops",
 					et_dev->devnum, vec_idx),
@@ -544,8 +575,8 @@ static ssize_t et_cqueue_init_all(struct et_pci_dev *et_dev, bool is_mgmt)
 		flush_workqueue(vq_data->vq_common.cq_workqueue);
 	}
 
-	rv = request_irq(pci_irq_vector(et_dev->pdev, vec_idx), et_pcie_cq_isr,
-			 0,
+	rv = request_irq(et_irq_vector(et_dev, vec_idx), et_pcie_cq_isr,
+			 et_irq_is_polled(et_dev) ? IRQF_SHARED : 0,
 			 devm_kasprintf(&et_dev->pdev->dev, GFP_KERNEL,
 					"%s%d_irq%ld", is_mgmt ? "mgmt" : "ops",
 					et_dev->devnum, vec_idx),
@@ -652,6 +683,15 @@ ssize_t et_vqueue_init_all(struct et_pci_dev *et_dev, bool is_mgmt)
 	if (rv)
 		goto error_squeue_destroy_all;
 
+	if (et_irq_is_polled(et_dev)) {
+		struct et_vq_data *vq_data =
+			container_of(vq_common, struct et_vq_data, vq_common);
+
+		INIT_DELAYED_WORK(&vq_data->poll_work, et_vq_poll_work);
+		schedule_delayed_work(&vq_data->poll_work,
+				      ET_IRQ_POLL_PERIOD_JIFFIES);
+	}
+
 	return rv;
 
 error_squeue_destroy_all:
@@ -709,7 +749,7 @@ static void et_squeue_destroy_all(struct et_pci_dev *et_dev, bool is_mgmt)
 		vq_data = &et_dev->ops.vq_data;
 	}
 
-	free_irq(pci_irq_vector(et_dev->pdev, vec_idx), (void *)vq_data->sqs);
+	free_irq(et_irq_vector(et_dev, vec_idx), (void *)vq_data->sqs);
 
 	for (i = 0; i < vq_data->vq_common.sq_count; i++) {
 		cancel_work_sync(&vq_data->sqs[i].isr_work);
@@ -741,7 +781,7 @@ static void et_cqueue_destroy_all(struct et_pci_dev *et_dev, bool is_mgmt)
 		vq_data = &et_dev->ops.vq_data;
 	}
 
-	free_irq(pci_irq_vector(et_dev->pdev, vec_idx), (void *)vq_data->cqs);
+	free_irq(et_irq_vector(et_dev, vec_idx), (void *)vq_data->cqs);
 
 	for (i = 0; i < vq_data->vq_common.cq_count; i++) {
 		cancel_work_sync(&vq_data->cqs[i].isr_work);
@@ -769,6 +809,9 @@ void et_vqueue_destroy_all(struct et_pci_dev *et_dev, bool is_mgmt)
 	vq_data = is_mgmt ? &et_dev->mgmt.vq_data : &et_dev->ops.vq_data;
 	vq_stats_gid = is_mgmt ? ET_SYSFS_GID_MGMT_VQ_STATS :
 				 ET_SYSFS_GID_OPS_VQ_STATS;
+
+	if (et_irq_is_polled(et_dev))
+		cancel_delayed_work_sync(&vq_data->poll_work);
 
 	// Ensure changes for the sleeper on waitqueue before it awakes
 	smp_mb();
