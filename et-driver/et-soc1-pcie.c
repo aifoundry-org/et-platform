@@ -55,6 +55,9 @@ MODULE_VERSION(ET_MODULE_VERSION);
 #define ET_PCIE_TEST_DEVICE_ID 0x9038
 #define ET_PCIE_SOC1_ID	       0xeb01
 
+#define ET_MSIX_SWITCH_TIMEOUT_MS 30000
+#define ET_MSIX_SWITCH_POLL_MS	  20
+
 static const struct pci_device_id esperanto_pcie_tbl[] = {
 	{ PCI_DEVICE(ET_PCIE_VENDOR_ID, ET_PCIE_TEST_DEVICE_ID) },
 	{ PCI_DEVICE(ET_PCIE_VENDOR_ID, ET_PCIE_SOC1_ID) },
@@ -72,6 +75,11 @@ module_param(mgmt_discovery_timeout, uint, 0);
 
 static uint ops_discovery_timeout = 100;
 module_param(ops_discovery_timeout, uint, 0);
+
+static bool msix = true;
+module_param(msix, bool, 0444);
+MODULE_PARM_DESC(msix,
+		 "Switch from 1 MSI to 4 MSI-X vectors after SP boot handshake (default: true)");
 
 /* Device bitmap representing initialized device nodes */
 DECLARE_BITMAP(dev_bitmap, ET_MAX_DEVS) = { 0 };
@@ -2559,6 +2567,77 @@ static void destroy_et_pci_dev(struct et_pci_dev *et_dev)
 }
 
 /**
+ * et_switch_to_msix() - Replace 1 MSI vector with 4 MSI-X vectors
+ * @et_dev: Pointer to struct et_pci_dev holding 1 MSI vector
+ *
+ * Waits until SP boot reaches ATU_PROGRAMMED (past pcie_wait_for_ints), then
+ * switches to 4 MSI-X vectors so Master Minion notifications stop failing.
+ * Firmware does not program the MSI-X doorbell, so queues stay polled.
+ *
+ * Return: 0 on success (MSI-X active or 1 MSI kept), negative error if no
+ * vector remains allocated
+ */
+static int et_switch_to_msix(struct et_pci_dev *et_dev)
+{
+	struct pci_dev *pdev = et_dev->pdev;
+	const struct et_bar_mapping *bm = &DIR_MAPPINGS[IOMEM_R_DIR_MGMT];
+	unsigned long timeout =
+		jiffies + msecs_to_jiffies(ET_MSIX_SWITCH_TIMEOUT_MS);
+	struct et_mgmt_dir_header __iomem *dir;
+	s16 status = MGMT_BOOT_STATUS_DEV_NOT_READY;
+	int rv;
+
+	dir = pci_iomap_range(pdev, bm->bar, bm->bar_offset, bm->size);
+	if (!dir) {
+		dev_warn(&pdev->dev,
+			 "MSI-X: DIR mapping failed, keeping 1 MSI vector\n");
+		return 0;
+	}
+
+	for (;;) {
+		if (!pci_device_is_present(pdev))
+			break;
+		status = (s16)ioread16(&dir->status);
+		if (status >= MGMT_BOOT_STATUS_ATU_PROGRAMMED ||
+		    time_after(jiffies, timeout))
+			break;
+		msleep(ET_MSIX_SWITCH_POLL_MS);
+	}
+	pci_iounmap(pdev, dir);
+
+	if (status < MGMT_BOOT_STATUS_ATU_PROGRAMMED) {
+		dev_warn(&pdev->dev,
+			 "MSI-X: SP boot status %d below ATU_PROGRAMMED, keeping 1 MSI vector\n",
+			 status);
+		return 0;
+	}
+
+	pci_free_irq_vectors(pdev);
+	et_dev->num_irq_vecs = 0;
+
+	rv = pci_alloc_irq_vectors(pdev, ET_MAX_MSI_VECS, ET_MAX_MSI_VECS,
+				   PCI_IRQ_MSIX);
+	if (rv == ET_MAX_MSI_VECS) {
+		et_dev->num_irq_vecs = rv;
+		et_dev->irq_msix = true;
+		dev_info(&pdev->dev,
+			 "MSI-X: switched to %d vectors after SP boot status %d; queues stay polled\n",
+			 rv, status);
+		return 0;
+	}
+
+	dev_warn(&pdev->dev, "MSI-X: alloc failed (%d), keeping 1 MSI vector\n",
+		 rv);
+	rv = pci_alloc_irq_vectors(pdev, 1, 1, PCI_IRQ_MSI);
+	if (rv != 1) {
+		dev_err(&pdev->dev, "msi vector re-alloc failed: %d\n", rv);
+		return rv < 0 ? rv : -ENOSPC;
+	}
+	et_dev->num_irq_vecs = 1;
+	return 0;
+}
+
+/**
  * init_et_pci_dev() - Initialize ETSoC1 PCI device
  * @et_dev: Pointer to struct et_pci_dev
  * @miscdev_create: Create miscellaneous character device node
@@ -2608,6 +2687,7 @@ static int init_et_pci_dev(struct et_pci_dev *et_dev, bool miscdev_create)
 		goto error_clear_master;
 	}
 	et_dev->num_irq_vecs = rv;
+	et_dev->irq_msix = false;
 	if (rv == 1)
 		dev_warn(&pdev->dev, "1 MSI vector granted; polling queues\n");
 
@@ -2615,6 +2695,12 @@ static int init_et_pci_dev(struct et_pci_dev *et_dev, bool miscdev_create)
 	if (rv) {
 		dev_err(&pdev->dev, "request regions failed\n");
 		goto error_free_irq_vectors;
+	}
+
+	if (et_dev->num_irq_vecs == 1 && msix) {
+		rv = et_switch_to_msix(et_dev);
+		if (rv)
+			goto error_release_regions;
 	}
 
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(6, 6, 0)) && (!defined(RHEL_MAJOR) || (RHEL_MAJOR < 9))
@@ -2655,6 +2741,7 @@ error_pci_disable_pcie_error_reporting:
 	}
 #endif
 
+error_release_regions:
 	pci_release_regions(pdev);
 
 error_free_irq_vectors:
