@@ -177,6 +177,9 @@ static void et_sq_schedule_work(struct et_squeue *sqs)
 	int i;
 	struct et_vq_common *vq_common = sqs[0].vq_common;
 
+	if (READ_ONCE(vq_common->quiesced))
+		return;
+
 	for (i = 0; i < vq_common->sq_count; i++)
 		queue_work(vq_common->sq_workqueue, &sqs[i].isr_work);
 }
@@ -225,6 +228,9 @@ static void et_sq_isr_work(struct work_struct *work)
 {
 	struct et_squeue *sq = container_of(work, struct et_squeue, isr_work);
 
+	if (READ_ONCE(sq->vq_common->quiesced))
+		return;
+
 	// Check for SQ availability and wake up the waitqueue if available
 	if (test_bit(sq->index, sq->vq_common->sq_bitmap))
 		goto update_sq_bitmap;
@@ -247,6 +253,9 @@ static void et_cq_schedule_work(struct et_cqueue *cqs)
 {
 	int i;
 	struct et_vq_common *vq_common = cqs[0].vq_common;
+
+	if (READ_ONCE(vq_common->quiesced))
+		return;
 
 	for (i = 0; i < vq_common->cq_count; i++)
 		queue_work(vq_common->cq_workqueue, &cqs[i].isr_work);
@@ -287,6 +296,9 @@ static void et_vq_poll_work(struct work_struct *work)
 	struct et_vq_data *vq_data = container_of(
 		to_delayed_work(work), struct et_vq_data, poll_work);
 
+	if (READ_ONCE(vq_data->vq_common.quiesced))
+		return;
+
 	et_sq_schedule_work(vq_data->sqs);
 	et_cq_schedule_work(vq_data->cqs);
 	schedule_delayed_work(&vq_data->poll_work, ET_IRQ_POLL_PERIOD_JIFFIES);
@@ -322,7 +334,8 @@ static void et_cq_isr_work(struct work_struct *work)
 	struct et_cqueue *cq = container_of(work, struct et_cqueue, isr_work);
 
 	// Handle all pending messages in the cqueue
-	while (et_cqueue_pop(cq, sync_for_host) > 0) {
+	while (!READ_ONCE(cq->vq_common->quiesced) &&
+	       et_cqueue_pop(cq, sync_for_host) > 0) {
 		// Only sync `circbuffer` the first time
 		if (sync_for_host)
 			sync_for_host = false;
@@ -671,6 +684,7 @@ ssize_t et_vqueue_init_all(struct et_pci_dev *et_dev, bool is_mgmt)
 	mutex_init(&vq_common->cq_bitmap_mutex);
 	init_waitqueue_head(&vq_common->waitqueue);
 	vq_common->pdev = et_dev->pdev;
+	WRITE_ONCE(vq_common->quiesced, false);
 
 	rv = et_sysfs_add_group(et_dev, vq_stats_gid);
 	if (rv)
@@ -799,6 +813,28 @@ static void et_cqueue_destroy_all(struct et_pci_dev *et_dev, bool is_mgmt)
 
 	kfree(vq_data->cqs);
 	destroy_workqueue(vq_data->vq_common.cq_workqueue);
+}
+
+/**
+ * et_vqueue_quiesce() - Stop ISRs, poll work, and workers touching device BAR
+ * @et_dev: Pointer to struct et_pci_dev
+ * @is_mgmt: True for mgmt queues, false for ops queues
+ *
+ * Sets the quiesced flag without flushing workqueues so callers holding reset
+ * mutexes cannot deadlock. Queues remain quiesced until re-initialized.
+ */
+void et_vqueue_quiesce(struct et_pci_dev *et_dev, bool is_mgmt)
+{
+	struct et_vq_data *vq_data;
+
+	if (is_mgmt ? !et_dev->mgmt.is_initialized :
+		      !et_dev->ops.is_initialized)
+		return;
+
+	vq_data = is_mgmt ? &et_dev->mgmt.vq_data : &et_dev->ops.vq_data;
+	WRITE_ONCE(vq_data->vq_common.quiesced, true);
+	// Ensure quiesced is visible to ISRs and workers on other CPUs
+	smp_mb();
 }
 
 /**

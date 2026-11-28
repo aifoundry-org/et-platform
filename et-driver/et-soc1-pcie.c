@@ -903,6 +903,16 @@ static long esperanto_pcie_mgmt_ioctl(struct file *fp, unsigned int cmd,
 				(char __user __force *)cmd_info.cmd,
 				cmd_info.size);
 
+		// Stop touching device queues once reset is accepted; MM reset
+		// still reports completion on the mgmt CQ, so quiesce ops only.
+		if (rv == cmd_info.size) {
+			if (cmd_info.flags & (CMD_DESC_FLAG_ETSOC_RESET |
+					      CMD_DESC_FLAG_MM_RESET))
+				et_vqueue_quiesce(et_dev, false /* ops_dev */);
+			if (cmd_info.flags & CMD_DESC_FLAG_ETSOC_RESET)
+				et_vqueue_quiesce(et_dev, true /* mgmt_dev */);
+		}
+
 		if (cmd_info.flags &
 		    (CMD_DESC_FLAG_ETSOC_RESET | CMD_DESC_FLAG_MM_RESET)) {
 			if (rv != cmd_info.size)
