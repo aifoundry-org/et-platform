@@ -17,6 +17,9 @@
 #include "et_pci_dev.h"
 #include "et_vqueue.h"
 
+/* Max CQ messages popped per work invocation before re-queuing */
+#define ET_CQ_POP_BUDGET 256
+
 /**
  * create_msg_node() - Performs memory allocations to create the message node
  * @msg_size: Size of message to be saved in the message node
@@ -283,13 +286,18 @@ static irqreturn_t et_pcie_cq_isr(int irq, void *cq_id)
 static void et_cq_isr_work(struct work_struct *work)
 {
 	bool sync_for_host = true;
+	unsigned int budget = ET_CQ_POP_BUDGET;
 	struct et_cqueue *cq = container_of(work, struct et_cqueue, isr_work);
 
-	// Handle all pending messages in the cqueue
+	// Cap pops per run so a busy or corrupt CQ cannot pin cancel_work_sync().
 	while (et_cqueue_pop(cq, sync_for_host) > 0) {
 		// Only sync `circbuffer` the first time
 		if (sync_for_host)
 			sync_for_host = false;
+		if (--budget == 0) {
+			queue_work(cq->vq_common->cq_workqueue, &cq->isr_work);
+			break;
+		}
 	}
 }
 
