@@ -58,6 +58,12 @@ MODULE_VERSION(ET_MODULE_VERSION);
 #define ET_MSIX_SWITCH_TIMEOUT_MS 30000
 #define ET_MSIX_SWITCH_POLL_MS	  20
 
+/* DWC PCIe port-logic MSI-X address match registers in config space */
+#define ET_PCIE_MSIX_ADDR_MATCH_LOW_OFF	 0x940
+#define ET_PCIE_MSIX_ADDR_MATCH_HIGH_OFF 0x944
+#define ET_PCIE_MSIX_ADDR_MATCH_LOW_VAL	 0x00000001U /* 0x40_0000_0000 | enable */
+#define ET_PCIE_MSIX_ADDR_MATCH_HIGH_VAL 0x00000040U
+
 static const struct pci_device_id esperanto_pcie_tbl[] = {
 	{ PCI_DEVICE(ET_PCIE_VENDOR_ID, ET_PCIE_TEST_DEVICE_ID) },
 	{ PCI_DEVICE(ET_PCIE_VENDOR_ID, ET_PCIE_SOC1_ID) },
@@ -2580,9 +2586,8 @@ static void destroy_et_pci_dev(struct et_pci_dev *et_dev)
  * et_switch_to_msix() - Replace 1 MSI vector with 4 MSI-X vectors
  * @et_dev: Pointer to struct et_pci_dev holding 1 MSI vector
  *
- * Waits until SP boot reaches ATU_PROGRAMMED (past pcie_wait_for_ints), then
- * switches to 4 MSI-X vectors so Master Minion notifications stop failing.
- * Firmware does not program the MSI-X doorbell, so queues stay polled.
+ * Waits until SP boot reaches ATU_PROGRAMMED (past pcie_wait_for_ints),
+ * programs the MSI-X address match registers, and switches to 4 MSI-X vectors.
  *
  * Return: 0 on success (MSI-X active or 1 MSI kept), negative error if no
  * vector remains allocated
@@ -2595,6 +2600,7 @@ static int et_switch_to_msix(struct et_pci_dev *et_dev)
 		jiffies + msecs_to_jiffies(ET_MSIX_SWITCH_TIMEOUT_MS);
 	struct et_mgmt_dir_header __iomem *dir;
 	s16 status = MGMT_BOOT_STATUS_DEV_NOT_READY;
+	u32 match_lo = 0, match_hi = 0;
 	int rv;
 
 	dir = pci_iomap_range(pdev, bm->bar, bm->bar_offset, bm->size);
@@ -2622,6 +2628,29 @@ static int et_switch_to_msix(struct et_pci_dev *et_dev)
 		return 0;
 	}
 
+	/*
+	 * MSI-X address match (port logic, in config space).
+	 * (Registers defined in DWC_pcie_dbi_cpcie_dsp_4x8.h)
+	 * Firmware raises MSI-X by writing the vector number to SoC address
+	 * 0x40_0000_0000 (MSIX_TRIG_REG). Without the match, that write leaves
+	 * the card as a plain DMA write to host bus address 0x40_0000_0000.
+	 * Program it before enabling MSI-X; high half first, then low | enable.
+	 */
+	pci_write_config_dword(pdev, ET_PCIE_MSIX_ADDR_MATCH_HIGH_OFF,
+			       ET_PCIE_MSIX_ADDR_MATCH_HIGH_VAL);
+	pci_write_config_dword(pdev, ET_PCIE_MSIX_ADDR_MATCH_LOW_OFF,
+			       ET_PCIE_MSIX_ADDR_MATCH_LOW_VAL);
+	pci_read_config_dword(pdev, ET_PCIE_MSIX_ADDR_MATCH_HIGH_OFF,
+			      &match_hi);
+	pci_read_config_dword(pdev, ET_PCIE_MSIX_ADDR_MATCH_LOW_OFF, &match_lo);
+	if (match_hi != ET_PCIE_MSIX_ADDR_MATCH_HIGH_VAL ||
+	    match_lo != ET_PCIE_MSIX_ADDR_MATCH_LOW_VAL) {
+		dev_warn(&pdev->dev,
+			 "MSI-X: address match verify failed (0x%08x_%08x), keeping 1 MSI vector\n",
+			 match_hi, match_lo);
+		return 0;
+	}
+
 	pci_free_irq_vectors(pdev);
 	et_dev->num_irq_vecs = 0;
 
@@ -2631,7 +2660,7 @@ static int et_switch_to_msix(struct et_pci_dev *et_dev)
 		et_dev->num_irq_vecs = rv;
 		et_dev->irq_msix = true;
 		dev_info(&pdev->dev,
-			 "MSI-X: switched to %d vectors after SP boot status %d; queues stay polled\n",
+			 "MSI-X: switched to %d vectors after SP boot status %d\n",
 			 rv, status);
 		return 0;
 	}

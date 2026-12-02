@@ -149,7 +149,7 @@ struct et_mgmt_dev {
  * @devnum: Physical device node index / device number
  * @is_initialized: ETSoC1 device as whole is initialized
  * @num_irq_vecs: Number of allocated IRQ vectors (1 enables shared IRQ and polling)
- * @irq_msix: True when switched from 1 MSI to 4 MSI-X vectors (queues stay polled)
+ * @irq_msix: True when switched from 1 MSI to 4 MSI-X vectors
  * @is_err_reporting: AER error reporting is enabled
  * @pdev: Pointer to struct pci_dev
  * @pstate: Pointer to struct pci_saved_state - holds PCIe config space state
