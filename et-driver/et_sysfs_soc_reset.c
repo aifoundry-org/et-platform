@@ -70,6 +70,8 @@ static ssize_t reinitiate_store(struct device *dev,
 
 	et_dev->mgmt.is_resetting = true;
 	et_dev->ops.is_resetting = true;
+	et_vqueue_quiesce(et_dev, false /* ops_dev */);
+	et_vqueue_quiesce(et_dev, true /* mgmt_dev */);
 	queue_work(et_dev->reset_workqueue, &et_dev->isr_work);
 
 unlock_ops_reset_mutex:
