@@ -22,8 +22,10 @@ file(COPY cmake/Findgflags.cmake DESTINATION ${CMAKE_INSTALL_PREFIX}/lib/cmake)
 file(COPY cmake-modules DESTINATION ${CMAKE_INSTALL_PREFIX}/lib/cmake)
 
 # External dependencies
-ThirdParty(g3log https://github.com/KjellKod/g3log v1.1-408-g38dbddc "-DUSE_DYNAMIC_LOGGING_LEVELS=ON -DADD_G3LOG_UNIT_TEST=OFF -DINSTALL_G3LOG=ON")
-ThirdParty(easy_profiler https://github.com/yse/easy_profiler.git v2.1.0-66-gcc0e154 "-DEASY_PROFILER_NO_GUI=ON")
+# g3log v1.1-408-g38dbddc
+ThirdParty(g3log https://github.com/KjellKod/g3log 38dbddc7071666ef6cc02f24ff30a8773ee4222f "-DUSE_DYNAMIC_LOGGING_LEVELS=ON -DADD_G3LOG_UNIT_TEST=OFF -DINSTALL_G3LOG=ON")
+# easy_profiler v2.1.0-66-gcc0e154
+ThirdParty(easy_profiler https://github.com/yse/easy_profiler.git cc0e154635e5433344c4fb4fe940939a05465701 "-DEASY_PROFILER_NO_GUI=ON")
 ThirdParty(cereal https://github.com/USCiLab/cereal.git v1.3.2 "-DJUST_INSTALL_CEREAL=ON")
 
 #
