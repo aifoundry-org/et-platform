@@ -34,11 +34,18 @@ function(ThirdParty name url tag cmake_args)
         separate_arguments(args_list UNIX_COMMAND "${cmake_args}")
     endif()
 
+    # Shallow clones only fetch branch/tag tips, so a commit SHA (or a
+    # git-describe string like v1.0-12-gabc1234) may not be reachable.
+    set(shallow TRUE)
+    if(tag MATCHES "^[0-9a-fA-F]+$" OR tag MATCHES "-g[0-9a-fA-F]+$")
+        set(shallow FALSE)
+    endif()
+
     ExternalProject_Add(
         ${name}
         GIT_REPOSITORY ${url}
         GIT_TAG ${tag}
-        GIT_SHALLOW TRUE
+        GIT_SHALLOW ${shallow}
         PREFIX ${CMAKE_BINARY_DIR}/${PROJECT_BASE_DIR}/${name}
         CMAKE_ARGS
                    -DCMAKE_INSTALL_PREFIX=${STAGING_DIR}
