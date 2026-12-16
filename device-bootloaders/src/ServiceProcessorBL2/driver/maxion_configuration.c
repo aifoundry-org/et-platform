@@ -18,7 +18,6 @@
 #include "thermal_pwr_mgmt.h"
 #include "bl_error_code.h"
 #include "bl2_flash_fs.h"
-#include "bl2_firmware_loader.h"
 #include "etsoc/isa/io.h"
 #include "etsoc/drivers/serial/serial.h"
 #include "bl2_main.h"
@@ -357,40 +356,6 @@ void Maxion_Get_Status(struct maxion_status_t *st)
     }
 }
 
-static uint64_t Maxion_Load_Next_Stage(void)
-{
-    const SERVICE_PROCESSOR_BL2_DATA_t *bl2_data = get_service_processor_bl2_data();
-    const FLASH_FS_BL2_INFO_t *fs = &bl2_data->flash_fs_bl2_info;
-    uint32_t part = fs->active_partition;
-    uint32_t idx;
-
-    if (part > 1)
-    {
-        return 0;
-    }
-    idx = fs->partition_info[part].maxion_bl1_region_index;
-    if (idx >= ESPERANTO_MAX_REGIONS_COUNT ||
-        fs->partition_info[part].regions_table[idx].region_id != ESPERANTO_FLASH_REGION_ID_MAXION_BL1)
-    {
-        Log_Write(LOG_LEVEL_INFO, "MAXION: no MAXION_BL1 region in flash partition %u\r\n", part);
-        return 0;
-    }
-
-    if (0 != load_firmware(ESPERANTO_IMAGE_TYPE_MAXION_BL1))
-    {
-        Log_Write(LOG_LEVEL_ERROR, "MAXION: failed to load MAXION_BL1 image!\r\n");
-        return 0;
-    }
-
-    const uint64_t entry = ((uint64_t)bl2_data->maxion_bl1_header.info.image_info_and_signaure.info.secret_info
-                                .exec_address_hi
-                            << 32) |
-                           bl2_data->maxion_bl1_header.info.image_info_and_signaure.info.secret_info
-                               .exec_address_lo;
-    Log_Write(LOG_LEVEL_INFO, "MAXION: MAXION_BL1 image loaded, entry 0x%lx\r\n", entry);
-    return entry;
-}
-
 static void Maxion_Report_Boot_Status(void)
 {
     const uint32_t stage = MAILBOX_OFFSET(stage);
@@ -406,12 +371,13 @@ static void Maxion_Report_Boot_Status(void)
     }
 }
 
-static int Maxion_Start_Stub(const struct maxion_ctl_req_t *req)
+/* Install the stub and release the cores. With entry == 0 the harts stay in the stub. */
+static void Maxion_Start_Stub(const struct maxion_ctl_req_t *req)
 {
     Maxion_Initialize_Boot_Code();
     Maxion_Clear_Boot_Status();
 
-    const uint64_t entry = req->entry ? req->entry : Maxion_Load_Next_Stage();
+    const uint64_t entry = req->entry;
     const uint64_t probe = req->probe ? req->probe : entry;
     const uint64_t hartmask = entry ? req->hartmask & MAXION_HART_MASK : 0;
     Maxion_Set_Boot_Params(entry, req->dtb, hartmask, req->flags & MAXION_BOOT_FLAG_QUIET, probe);
@@ -424,23 +390,24 @@ static int Maxion_Start_Stub(const struct maxion_ctl_req_t *req)
         vTaskDelay(pdMS_TO_TICKS(settle_ms));
     }
     Maxion_Report_Boot_Status();
-    return entry ? 0 : -1;
 }
 
 int Maxion_Start(const struct maxion_ctl_req_t *req)
 {
-    if (Maxion_Stop() != 0)
+    if (req->entry == 0 || Maxion_Stop() != 0)
     {
         return -1;
     }
-    /* Warm core reset does not reset UART1. Restore the console after payloads such as Linux. */
+    /* Warm core reset does not reset UART1. Restore the console a previous payload may have changed. */
     SERIAL_init(PU_UART1);
-    return Maxion_Start_Stub(req);
+    Maxion_Start_Stub(req);
+    return 0;
 }
 
 void Maxion_Boot(void)
 {
-    /* The platform's reset vector already points to the boot RAM. DDR and UART1 are initialized. */
-    const struct maxion_ctl_req_t req = { .hartmask = MAXION_HART_MASK, .settle_ms = 1000 };
-    (void)Maxion_Start_Stub(&req);
+    /* The platform's reset vector already points to the boot RAM. DDR and UART1 are initialized.
+       Without a next stage, the harts report to the mailbox and wait in the stub. */
+    const struct maxion_ctl_req_t req = { .settle_ms = 1000 };
+    Maxion_Start_Stub(&req);
 }

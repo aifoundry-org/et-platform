@@ -326,7 +326,7 @@ enum MAXION_CTL_OP
     MAXION_CTL_OP_STOP = 1,   /**< Hold the four cores in warm reset and write back + invalidate their L2 (the I/O-shire cache);
                                    stage a new image through BAR0 AFTER this, not before */
     MAXION_CTL_OP_START = 2,  /**< STOP, then install the boot stub + parameter block, release the cores, wake the harts in
-                                   hartmask, wait settle_ms and report. entry == 0 means: (re)load the MAXION_BL1 flash region */
+                                   hartmask, wait settle_ms and report. Fails without touching the cores if entry == 0 */
     MAXION_CTL_OP_WAKE = 3,   /**< Assert CLINT MSIP for the selected harts; does not change the boot parameters */
     MAXION_CTL_OP_MAX = 4,    /**<  */
 };

@@ -1603,7 +1603,7 @@ struct maxion_ctl_req_t
     uint8_t hartmask;      /**< START: handoff mask. WAKE: CLINT MSIP mask. Bit n selects hart slot n (mhartid & 3). */
     uint16_t settle_ms;    /**< START: nominal scheduler delay before reporting, capped at 5000 ms */
     uint32_t flags;        /**< START: MAXION_BOOT_FLAG_QUIET; other bits are ignored */
-    uint64_t entry;        /**< START: next-stage entry (device address), 0 = MAXION_BL1 flash region */
+    uint64_t entry;        /**< START: next-stage entry (device address), must be nonzero */
     uint64_t dtb;          /**< START: a1 for the next stage (0 = DTB embedded in the next stage) */
     uint64_t probe;        /**< START: address the stub reads 8 bytes from before jumping (0 = entry) */
 } __attribute__((packed));

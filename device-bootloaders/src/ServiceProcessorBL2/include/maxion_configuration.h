@@ -27,11 +27,11 @@ void Maxion_SetVoltage(uint8_t voltage);
 struct maxion_ctl_req_t;
 struct maxion_status_t;
 
-/* Boot the optional MAXION_BL1 image after cold initialization. */
+/* Cold boot: install the boot stub and release the cores; they wait in the stub. */
 void Maxion_Boot(void);
 /* Hold the cores in warm reset and write back/invalidate the I/O-shire L2. */
 int Maxion_Stop(void);
-/* Warm restart; return an error on cache eviction failure or missing next stage. */
+/* Warm restart into req->entry; return an error if entry is 0 or cache eviction fails. */
 int Maxion_Start(const struct maxion_ctl_req_t *req);
 void Maxion_Wake_Harts(uint64_t hartmask);
 void Maxion_Get_Status(struct maxion_status_t *st);

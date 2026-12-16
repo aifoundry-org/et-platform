@@ -5,21 +5,16 @@ command. OpenSBI builds and device trees live in the companion `pr/maxion-opensb
 branch; Linux builds and hardware validation notes live in `pr/maxion-linux`.
 The ET system simulator does not model the Maxion cores.
 
-## Boot from flash
+## Cold boot
 
 Use the `linux` BL2 variant. After DDR and Maxion initialization, BL2 copies the
-stub to the Maxion boot RAM at `0x10000` and uses the existing reset vector. It
-looks for an optional `MAXION_BL1` image in the active flash partition and loads
-it through the BL2 firmware loader. Include a packaged `MAXION_BL1` image in that
-partition to boot a payload. Without a loadable image, the harts remain in the
-stub and the rest of SP boot continues.
+stub to the Maxion boot RAM at `0x10000`, uses the existing reset vector and
+releases the cores. Every hart enters in debug mode and executes `dret`. Hart 0
+prints a banner and reports to the mailbox. All harts then wait in the stub
+until the host starts a payload, and the rest of SP boot continues.
 
-Every hart enters in debug mode and executes `dret` before handing off. For a
-flash boot, all four harts may enter the payload; the stub wakes the secondaries
-through CLINT software interrupts. At handoff, `a0` is the raw `mhartid`, `a1` is
-the DTB address (zero for the flash path, which expects an embedded DTB), and
-`a2` points to the stub parameter block. The stub console is PU UART1 at
-`0x12007000`, 115200 8N1 (`ttyUSB3` on the tested PCIe dev card).
+The stub console is PU UART1 at `0x12007000`, 115200 8N1 (`ttyUSB3` on the
+tested PCIe dev card).
 
 The stub source is in `src/Maxion/Bootrom/`: a small assembly entry and trap
 vector, with the rest in C. Its README covers the build constraints and tests.
@@ -38,18 +33,18 @@ memory or authenticate a host-staged payload.
 2. Stage the image at its linked device address. For the SP scratch window,
    BAR0 offset zero maps to `SP_DM_SCRATCH_REGION_BEGIN`; the companion
    OpenSBI image at `0x8004200000` is at BAR0 offset `0x1ff000`.
-3. Send `START` with the entry, optional external DTB address, and hart mask.
-   `0x1` lets only hart 0 enter; `0xf` enables all four. `START` also performs a
-   warm stop/eviction and restores UART1 before releasing the cores. Entry
-   zero requests a reload from flash. A failed flash load leaves the harts in
-   the stub and returns an error.
+3. Send `START` with the entry, optional DTB address, and hart mask. `0x1`
+   lets only hart 0 enter; `0xf` enables all four, and the stub wakes the
+   secondaries through CLINT software interrupts. `START` also performs a warm
+   stop/eviction and restores UART1 before releasing the cores. It rejects
+   entry zero without touching the cores.
 4. Check `STATUS` and the UART console. `START` success is not proof that the
    payload booted. `WAKE` asserts CLINT software interrupts for the selected
    harts; it does not change their handoff mask.
 
-The companion Linux validation records a warm flash reload that failed after
-Linux had run. Restaging the OpenSBI hello payload from the host recovered that
-card. Do not treat warm flash reload as a guaranteed recovery path.
+At handoff, `a0` is the raw `mhartid`, `a1` is the DTB address from `START`
+(zero if the payload embeds its DTB), and `a2` points to the stub parameter
+block. The payload runs in machine mode.
 
 The mailbox gives per-hart progress (`0` not reported, `1` alive, `2` primary
 ready, `3` handing off), debug-exit markers, unexpected trap records, and the
