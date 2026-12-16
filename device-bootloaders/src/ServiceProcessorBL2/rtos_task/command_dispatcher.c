@@ -472,10 +472,16 @@ static void mm2sp_report_error_event_handler(const void *cmd_buffer)
 
     if (event->error_type == SP_RECOVERABLE_FW_MM_ERROR)
     {
-        Log_Write(LOG_LEVEL_ERROR, "MM Firmware Error reported, Initiaiting MM reset\r\n");
-
-        /* Restart the Compute Minions everything */
-        Master_Minion_Reset();
+        /* Do not reset the MM from here. This handler runs in the MM command handler task,
+           which Master_Minion_Reset() deletes and re-creates: the reset would stop at the
+           vTaskDelete() of the calling task, after all minion threads have been disabled and
+           the SP<->MM queues re-initialised but before the master shire threads are enabled
+           again. The MM would stay stopped with nothing left on the SP to process MM
+           messages, and a later DM_CMD_MM_RESET would delete the task a second time. As for
+           MM hangs (SW-12973), the error is accounted by Minion_State_MM_Error_Handler()
+           above, which raises MINION_EXCEPT_TH to the host once the threshold is exceeded,
+           and the host recovers with DM_CMD_MM_RESET or DM_CMD_RESET_ETSOC */
+        Log_Write(LOG_LEVEL_ERROR, "MM Firmware Error reported, MM needs to be reset\r\n");
     }
 }
 
