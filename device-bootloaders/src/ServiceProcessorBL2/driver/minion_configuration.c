@@ -85,6 +85,10 @@ static struct minion_event_control_block event_control_block __attribute__((sect
 TimerHandle_t MM_HeartBeat_Timer = NULL;
 static StaticTimer_t MM_Timer_Buffer;
 
+/* Ticks to wait for room in the timer command queue when stopping the MM heartbeat
+   watchdog from task context */
+#define MM_HEARTBEAT_TIMER_CMD_WAIT_TICKS pdMS_TO_TICKS(100)
+
 #define BYTES_IN_GB(x) (x * 1024UL * 1024UL * 1024UL)
 
 /* Macro for encoding the DRAM size for MPROT */
@@ -297,12 +301,13 @@ static inline void minion_mm_heartbeat_timer_reset(void)
     }
 }
 
-static inline void minion_mm_heartbeat_timer_delete(void)
+static inline void minion_mm_heartbeat_timer_stop(void)
 {
-    if (MM_HeartBeat_Timer && (xTimerDelete(MM_HeartBeat_Timer, 0) != pdPASS))
+    if (MM_HeartBeat_Timer &&
+        (xTimerStop(MM_HeartBeat_Timer, MM_HEARTBEAT_TIMER_CMD_WAIT_TICKS) != pdPASS))
     {
-        /* The timer delete was not successful - Log Error */
-        Log_Write(LOG_LEVEL_ERROR, "%s : MM heartbeat watchdog timer delete failed\n", __func__);
+        /* The timer stop was not successful - Log Error */
+        Log_Write(LOG_LEVEL_ERROR, "%s : MM heartbeat watchdog timer stop failed\n", __func__);
     }
 }
 
@@ -855,8 +860,10 @@ int Master_Minion_Reset(void)
     /* Disable CM threads */
     Minion_Disable_CM_Shire_Threads();
 
-    /* Delete MM heartbeat timer before disabling MM threads */
-    minion_mm_heartbeat_timer_delete();
+    /* Stop the MM heartbeat watchdog before disabling MM threads. The timer is not deleted:
+       it is created once at boot and re-armed by the first heartbeat of the restarted MM
+       (Minion_State_Error_Control_Init() below clears mm_watchdog_initialized) */
+    minion_mm_heartbeat_timer_stop();
 
     /* Disable Minion neighs */
     UPDATE_ALL_SHIRE(shiremask, CONFIG_SHIRE_NEIGH, 0 /* Disable SC */, 0x0 /* Disable all Neigh */,
@@ -1892,6 +1899,18 @@ int32_t Minion_State_Get_Hang_Error_Count(uint32_t *err_count)
 int8_t MM_Init_HeartBeat_Watchdog(void)
 {
     int8_t status = 0;
+
+    /* Create the timer only once. Master_Minion_Reset() calls this again after every MM
+       reset, when the timer has usually been re-armed already by the first heartbeat of the
+       restarted MM, i.e. it is linked in the timer task's active list. Re-creating it on the
+       same static buffer would re-initialise the list item of a linked timer; the next
+       xTimerReset() then inserts it a second time and corrupts the active list, and the
+       timer task (highest priority) spins forever in vListInsert(), starving all other SP
+       tasks until the card is power cycled */
+    if (MM_HeartBeat_Timer != NULL)
+    {
+        return status;
+    }
 
     MM_HeartBeat_Timer = xTimerCreateStatic("MM_HEARTBEAT",
                                             pdMS_TO_TICKS(MM_HEARTBEAT_TIMEOUT_MSEC), pdFALSE,
