@@ -384,18 +384,9 @@ static void taskMain(void *pvParameters)
     //thus we must make sure correct voltage for Maxion is set
     //nominal Maxion voltage is 850mV
 
-    // Initialize Maxion Uncore PLL to 933MHz, and Maxion Core PLL to 1500MHz
-    Maxion_Init(MAXION_PLL_MHZ_933, MAXION_PLL_MHZ_1500);
-
-    //Fill Maxion BootRAM with current minimal boot-code
-    Maxion_Initialize_Boot_Code();
-
-    //Let Maxion run, release core reset
-    Maxion_Reset_Warm_Core_Release();
-
-    vTaskDelay(1000U); //give time for memory check to be written, while Maxion is out of reset
-
-    Maxion_Check_If_Booted();
+    /* PLL targets: 933 MHz uncore, 1 GHz core. */
+    Maxion_Init(MAXION_PLL_MHZ_933, MAXION_PLL_MHZ_1000);
+    Maxion_Boot();
 
 #endif
 

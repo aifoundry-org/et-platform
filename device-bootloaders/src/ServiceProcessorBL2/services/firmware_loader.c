@@ -43,6 +43,10 @@ static const uint8_t gs_worker_minion_kdk_derivation_data[] = WORKER_MINION_KDK_
 static const uint8_t gs_worker_minion_mac_derivation_data[] = WORKER_MINION_MAC_DERIVATION_DATA;
 static const uint8_t gs_worker_minion_enc_derivation_data[] = WORKER_MINION_ENC_DERIVATION_DATA;
 
+static const uint8_t gs_maxion_bl1_kdk_derivation_data[] = MAXION_BL1_KDK_DERIVATION_DATA;
+static const uint8_t gs_maxion_bl1_mac_derivation_data[] = MAXION_BL1_MAC_DERIVATION_DATA;
+static const uint8_t gs_maxion_bl1_enc_derivation_data[] = MAXION_BL1_ENC_DERIVATION_DATA;
+
 static uint32_t gs_kdk;
 static bool gs_kdk_created;
 static uint32_t gs_mack;
@@ -125,6 +129,14 @@ static int get_kdk_derivation_data(const ESPERANTO_IMAGE_TYPE_t image_type,
             *mac_data_size = sizeof(gs_worker_minion_mac_derivation_data);
             *enc_data = gs_worker_minion_enc_derivation_data;
             *enc_data_size = sizeof(gs_worker_minion_enc_derivation_data);
+            break;
+        case ESPERANTO_IMAGE_TYPE_MAXION_BL1:
+            *kdk_data = gs_maxion_bl1_kdk_derivation_data;
+            *kdk_data_size = sizeof(gs_maxion_bl1_kdk_derivation_data);
+            *mac_data = gs_maxion_bl1_mac_derivation_data;
+            *mac_data_size = sizeof(gs_maxion_bl1_mac_derivation_data);
+            *enc_data = gs_maxion_bl1_enc_derivation_data;
+            *enc_data_size = sizeof(gs_maxion_bl1_enc_derivation_data);
             break;
         default:
             return -1;
