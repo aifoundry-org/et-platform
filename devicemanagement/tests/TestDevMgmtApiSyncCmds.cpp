@@ -3792,6 +3792,25 @@ void TestDevMgmtApiSyncCmds::resetMM(bool singleDevice) {
               device_mgmt_api::DM_STATUS_SUCCESS);
     DV_LOG(INFO) << "Service Request Completed for Device: " << deviceIdx;
   }
+
+  // The reply status alone is not enough: the SP firmware used to wedge for good about two MM
+  // heartbeats (~1 s each) after acknowledging DM_CMD_MM_RESET. Check that it keeps serving
+  // mgmt commands for a few heartbeats
+  const auto checkEnd = Clock::now() + std::chrono::seconds(5);
+  while (Clock::now() < checkEnd) {
+    for (int deviceIdx = 0; deviceIdx < deviceCount; deviceIdx++) {
+      char output_buff[sizeof(device_mgmt_api::module_uptime_t)] = {0};
+      auto hst_latency = std::make_unique<uint32_t>();
+      auto dev_latency = std::make_unique<uint64_t>();
+      auto reqEnd = Clock::now() + std::chrono::milliseconds(FLAGS_exec_timeout_ms);
+      ASSERT_EQ(dm.serviceRequest(deviceIdx, device_mgmt_api::DM_CMD::DM_CMD_GET_MODULE_UPTIME, nullptr, 0,
+                                  output_buff, sizeof(output_buff), hst_latency.get(), dev_latency.get(),
+                                  DURATION2MS(reqEnd - Clock::now())),
+                device_mgmt_api::DM_STATUS_SUCCESS)
+        << "SP stopped responding after DM_CMD_MM_RESET on device " << deviceIdx;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  }
 }
 
 void TestDevMgmtApiSyncCmds::resetMMWithOpsInUse(bool singleDevice) {
