@@ -1,9 +1,9 @@
 # Booting the ET-SoC-1 Maxion cores
 
 This branch provides the Service Processor (SP) BL2 boot path and management
-command. OpenSBI builds and device trees live in the companion `pr/maxion-opensbi`
-branch; Linux builds and hardware validation notes live in `pr/maxion-linux`.
-The ET system simulator does not model the Maxion cores.
+command for running machine-mode payloads such as OpenSBI on the Maxion cores.
+OpenSBI builds and device trees live in the companion `pr/maxion-opensbi`
+branch. The ET system simulator does not model the Maxion cores.
 
 ## Cold boot
 
@@ -56,17 +56,15 @@ snapshot is not atomic, and a handoff marker does not report payload progress.
 
 - PU PLIC MMIO contexts `0..7` are `S0,M0,S1,M1,S2,M2,S3,M3`, not the logical
   target IDs. The PLIC is shared with the SP and Master Minion; use companion
-  OpenSBI/Linux builds that preserve existing source priorities.
+  OpenSBI builds that preserve existing source priorities.
 - The firmware programs nominal PLL targets of 933 MHz uncore and 1 GHz core.
-  BL2 reports raw CLINT ticks, not a calibrated rate. The companion Linux
-  clock validation documents the measured-consistent 9.33 MHz timebase.
-- Use exclusive card-memory access for Linux. Neither the high Linux DRAM window
-  nor OpenSBI's relocated DTB is reserved from the host allocator by this code.
-  Do not run SDK workloads or perform an OTA update while Linux owns those
-  ranges or OpenSBI occupies the SP scratch window.
+  BL2 reports raw CLINT ticks, not a calibrated rate.
+- Neither the payload nor OpenSBI's relocated DTB is reserved from the host
+  allocator by this code. Do not run SDK workloads or perform an OTA update
+  while a payload occupies the SP scratch window.
 
-The companion Linux branch records hardware boots to BusyBox with one and four
-CPUs. Those boots used the earlier all-assembly stub. The C stub reproduces its
-emulated device traces but has not yet run on silicon. This is not a
-production Linux port or evidence that arbitrary payloads can safely share the
-card with the ET runtime.
+The companion OpenSBI branch records OpenSBI and its hello payload running on
+all four harts after host-staged boots. Those boots used the earlier
+all-assembly stub. The C stub reproduces its emulated device traces but has
+not yet run on silicon. This is not evidence that arbitrary payloads can
+safely share the card with the ET runtime.
