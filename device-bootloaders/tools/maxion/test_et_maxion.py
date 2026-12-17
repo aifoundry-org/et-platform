@@ -1,0 +1,178 @@
+"""Offline tests: python3 -B -m unittest discover -s device-bootloaders/tools/maxion"""
+import contextlib
+import importlib.machinery
+import importlib.util
+import io
+import os
+from pathlib import Path
+import stat
+import struct
+import sys
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest import mock
+
+
+loader = importlib.machinery.SourceFileLoader("et_maxion", str(Path(__file__).with_name("et-maxion")))
+mx = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(mx)
+
+
+class MappingTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.bus = self.root / "bus/pci/devices"
+        self.bus.mkdir(parents=True)
+        self.misc = self.root / "class/misc/et0_mgmt"
+        self.misc.mkdir(parents=True)
+        (self.misc / "dev").write_text("10:193\n")
+
+    def function(self, bdf, num=None, device=mx.ET_SOC1, vendor=mx.ET_VENDOR):
+        real = self.root / "devices" / bdf
+        real.mkdir(parents=True)
+        (real / "device").write_text(device + "\n")
+        (real / "vendor").write_text(vendor + "\n")
+        if num is not None:
+            (real / "devnum").write_text(str(num) + "\n")
+        pci = self.bus / bdf
+        pci.symlink_to(real)
+        return pci
+
+    def test_virtual_misc_with_reversed_pci_order(self):
+        self.function("0000:00:01.0", 1)
+        right = self.function("0000:01:00.0", 0)
+        self.function("0000:02:00.0", 0, device="0x9038")
+        self.function("0000:03:00.0", 0, vendor="0x1234")
+        self.assertEqual(mx.pci_dev(0, self.root), right)
+
+    def test_matching_parent_with_or_without_devnum(self):
+        right = self.function("0000:01:00.0")
+        (self.misc / "device").symlink_to(right.resolve())
+        self.assertEqual(mx.pci_dev(0, self.root), right)
+        (right / "devnum").write_text("0")
+        self.assertEqual(mx.pci_dev(0, self.root), right)
+
+    def test_parent_mismatch_dangling_or_wrong_type(self):
+        right = self.function("0000:02:00.0", 1)
+        parent = self.misc / "device"
+        parent.symlink_to(right.resolve())
+        with self.assertRaises(ValueError):
+            mx.pci_dev(0, self.root)
+        parent.unlink()
+        parent.symlink_to(self.misc / "nonexistent")
+        with self.assertRaises(FileNotFoundError):
+            mx.pci_dev(0, self.root)
+        parent.unlink()
+        parent.symlink_to(self.function("0000:03:00.0", 0, device="0x9999"))
+        with self.assertRaises(ValueError):
+            mx.pci_dev(0, self.root)
+
+    def test_no_singleton_guess_or_ambiguous_match(self):
+        a = self.function("0000:03:00.0")
+        with self.assertRaises(ValueError):
+            mx.pci_dev(0, self.root)
+        (a / "devnum").write_text("0")
+        b = self.function("0000:04:00.0", 0)
+        with self.assertRaises(ValueError):
+            mx.pci_dev(0, self.root)
+        (self.misc / "device").symlink_to(b.resolve())
+        with self.assertRaises(ValueError):
+            mx.pci_dev(0, self.root)
+
+    def test_opened_node_identity(self):
+        mx.check_mgmt_node(SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=os.makedev(10, 193)), 0, self.root)
+        for mode, minor in [(stat.S_IFCHR, 192), (stat.S_IFREG, 193)]:
+            with self.assertRaises(ValueError):
+                mx.check_mgmt_node(SimpleNamespace(st_mode=mode, st_rdev=os.makedev(10, minor)), 0, self.root)
+
+
+class ToolTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.image = Path(tmp.name) / "firmware"
+        self.image.write_bytes(b"trusted payload")
+        self.rsp = dict(raw=bytes(328), status=0, lat_us=1)
+        self.dev = self.patch(mx, "Dev")
+        self.bar = self.patch(mx, "Bar0")
+        self.req = self.dev.return_value.__enter__.return_value.request
+        self.req.return_value = self.rsp
+        self.wr = self.bar.return_value.__enter__.return_value.write
+        self.wr.return_value = (0.01, 0.02)
+
+    def patch(self, obj, attr):
+        p = mock.patch.object(obj, attr)
+        self.addCleanup(p.stop)
+        return p.start()
+
+    def cli(self, *args):
+        with mock.patch.object(sys, "argv", ["et-maxion", *args]), \
+                contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()) as output:
+            mx.main()
+        return output.getvalue()
+
+    def test_invalid_cli_fails_before_io(self):
+        for args in [("start",), ("start", "--entry", "0"), ("boot", str(self.image), "--entry", "0"),
+                     ("start", "--entry", "-1"), ("start", "--entry", "1", "--flags", "2"),
+                     ("start", "--entry", "1", "--settle", "5001"), ("wake", "--harts", "16")]:
+            with self.subTest(args=args), self.assertRaises(SystemExit):
+                self.cli(*args)
+        self.dev.assert_not_called()
+        self.bar.assert_not_called()
+
+    def test_invalid_plan_before_io(self):
+        with self.assertRaises(ValueError):
+            self.cli("boot", str(self.image), f"{self.image}@{mx.DEFAULT_LOAD + 1}")
+        with self.assertRaises(ValueError):
+            self.cli("write", f"{self.image}@{mx.BAR0_DEV_BASE + mx.BAR0_DEV_SIZE - 1}")
+        self.dev.assert_not_called()
+        self.bar.assert_not_called()
+
+    def test_boot(self):
+        order = mock.Mock()
+        order.attach_mock(self.req, "request")
+        order.attach_mock(self.wr, "write")
+        text = self.cli("boot", str(self.image), "--flags", "1", "--settle", "5000")
+        self.assertEqual(order.mock_calls, [
+            mock.call.request(mx.OP_STOP),
+            mock.call.write(mx.DEFAULT_LOAD, self.image.read_bytes(), verify=True),
+            mock.call.request(mx.OP_START, hartmask=1, settle_ms=5000, flags=1, entry=mx.DEFAULT_LOAD,
+                              dtb=0, probe=0, timeout=15.0)])
+        self.assertIn("payload boot not verified", text)
+        self.assertNotIn("amoadd", text)
+
+    def test_mapping_and_stop_failures_block_writes(self):
+        self.bar.side_effect = ValueError("unmapped")
+        with self.assertRaises(ValueError):
+            self.cli("boot", str(self.image))
+        self.req.assert_not_called()
+        self.bar.side_effect = None
+        self.req.side_effect = RuntimeError("cache eviction failed")
+        with self.assertRaises(RuntimeError):
+            self.cli("write", f"{self.image}@{mx.DEFAULT_LOAD}")
+        self.req.assert_called_once_with(mx.OP_STOP)
+        self.wr.assert_not_called()
+
+    def test_failed_readback_does_not_start(self):
+        self.wr.side_effect = SystemExit("verify failed")
+        with self.assertRaises(SystemExit):
+            self.cli("boot", str(self.image))
+        self.req.assert_called_once_with(mx.OP_STOP)
+
+    def test_response_framing_and_marker(self):
+        payload = bytearray(328)
+        struct.pack_into("<Q", payload, 48, 3)
+        packet = struct.pack("<HHHHQi4x", 344, 7, 75, 0, 42, 0) + payload
+        r = mx.parse_response(packet, 7)
+        self.assertEqual(r["lat_us"], 42)
+        self.assertEqual(mx.STAGE[mx.decode(r["raw"])["stage"][0]], "handoff")
+        self.assertIsNone(mx.parse_response(packet, 8))
+        with self.assertRaises(ValueError):
+            mx.parse_response(packet[:-1], 7)
+
+
+if __name__ == "__main__":
+    unittest.main()

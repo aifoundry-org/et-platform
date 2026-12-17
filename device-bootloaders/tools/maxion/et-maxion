@@ -1,0 +1,310 @@
+#!/usr/bin/env python3
+"""et-maxion: stop / stage / start / inspect the ET-Maxion cores of an ET-SoC-1 from the host.
+
+Talks straight to /dev/etN_mgmt (ETSOC1_IOCTL_PUSH_SQ / POP_CQ) using DM_CMD_MAXION_CTL (75), which needs
+the BL2 *linux* variant from et-platform with the Maxion bring-up commits, and stages images through
+BAR0 (sysfs resource0: BAR0 offset 0 == device address 0x80_0400_1000, 28 GiB window).
+
+  et-maxion status                      reset state, parameter block, boot-stub mailbox
+  et-maxion stop                        cores into warm reset, L2 written back + invalidated
+  et-maxion write IMAGE --addr A        legacy single-image form (also boot IMAGE --addr A)
+  et-maxion write IMAGE@ADDR ...        stop cores, stage files at device addresses, leave stopped
+  et-maxion start --entry A ...         boot stub + parameter block, release to nonzero entry, report
+  et-maxion boot IMAGE[@ADDR] [IMAGE@ADDR ...] [--entry A] [--dtb A] [--harts M] ...
+                                        stop + write + start in one go; the first image defaults to
+                                        0x8004200000 and is the entry unless --entry says otherwise
+  et-maxion wake --harts M              CLINT software interrupt to the harts in M
+  et-maxion read ADDR LEN               hexdump device memory through BAR0
+
+For exclusive use on a quiesced card only: no SDK jobs, firmware updates or PCI
+hotplug/rebind. The tool neither authenticates payloads nor reserves memory.
+Use trusted raw images at their linked addresses; confirm handoff on the UART
+or through the workload's own signal. Stage/readback failures are not rolled back.
+This PCIe-host tool does not build, install or flash SP firmware.
+
+The Maxion console (PU UART1) is ttyUSB3 of the card's FT4232H, usually on another host; capture it there.
+"""
+import argparse, ctypes, fcntl, os, select, stat, struct, sys, time, mmap
+from pathlib import Path
+
+MAGIC = 0xE7
+def _IOC(d, t, nr, sz): return (d << 30) | (sz << 16) | (t << 8) | nr
+class cmd_desc(ctypes.Structure):
+    _fields_ = [("cmd", ctypes.c_void_p), ("size", ctypes.c_uint16), ("sq_index", ctypes.c_uint16), ("flags", ctypes.c_uint8)]
+class rsp_desc(ctypes.Structure):
+    _fields_ = [("rsp", ctypes.c_void_p), ("size", ctypes.c_uint16), ("cq_index", ctypes.c_uint16)]
+IOCTL_PUSH_SQ = _IOC(1, MAGIC, 6, ctypes.sizeof(cmd_desc))
+IOCTL_POP_CQ  = _IOC(3, MAGIC, 7, ctypes.sizeof(rsp_desc))
+
+DM_CMD_MAXION_CTL = 75
+OP_STATUS, OP_STOP, OP_START, OP_WAKE = 0, 1, 2, 3
+BAR0_DEV_BASE = 0x8004001000          # SP_DM_SCRATCH_REGION_BEGIN == DRAM_MEMMAP_BEGIN (et-common-libs layout.h)
+BAR0_DEV_SIZE = 0x700001000           # DRAM_MEMMAP_SIZE
+DEFAULT_LOAD = 0x8004200000           # OpenSBI FW_TEXT_START used by src/Maxion/opensbi/build-opensbi.sh
+ET_VENDOR = "0x1e0a"
+ET_SOC1 = "0xeb01"
+STAGE = {0: "-", 1: "alive", 2: "primary-ready", 3: "handoff"}
+
+class Dev:
+    def __init__(self, n):
+        self.n = n
+        self.fd = os.open(f"/dev/et{n}_mgmt", os.O_RDWR)
+        try:
+            check_mgmt_node(os.fstat(self.fd), n)
+            self.ep = select.epoll()
+            self.ep.register(self.fd, select.EPOLLIN)
+        except BaseException:
+            if hasattr(self, "ep"): self.ep.close()
+            os.close(self.fd)
+            raise
+        self.tag = os.getpid() & 0x7FFF
+    def request(self, op, hartmask=0, settle_ms=0, flags=0, entry=0, dtb=0, probe=0, timeout=8.0):
+        payload = struct.pack("<BBHIQQQ", op, hartmask, settle_ms, flags, entry, dtb, probe)
+        hdr = struct.pack("<HHHH", 8 + len(payload), self.tag, DM_CMD_MAXION_CTL, 0)
+        tag = self.tag; self.tag = (self.tag + 1) & 0xFFFF
+        msg = hdr + payload
+        buf = ctypes.create_string_buffer(msg, len(msg))
+        fcntl.ioctl(self.fd, IOCTL_PUSH_SQ, cmd_desc(ctypes.addressof(buf), len(msg), 0, 0))
+        deadline = time.monotonic() + timeout
+        while True:
+            left = deadline - time.monotonic()
+            if left <= 0: raise TimeoutError("no response from the SP (is this the BL2 linux variant with DM_CMD_MAXION_CTL?)")
+            if not self.ep.poll(left): continue
+            rb = ctypes.create_string_buffer(512)
+            rd = rsp_desc(ctypes.addressof(rb), 512, 0)
+            try: received = fcntl.ioctl(self.fd, IOCTL_POP_CQ, rd)
+            except OSError as e:
+                if e.errno in (11, 61): continue
+                raise
+            if not 8 <= received <= len(rb):
+                raise ValueError(f"invalid DM response length: {received}")
+            result = parse_response(rb.raw[:received], tag)
+            if result is not None: return result
+
+    def __enter__(self): return self
+    def __exit__(self, *exc):
+        self.ep.close()
+        os.close(self.fd)
+
+
+def parse_response(data, tag):
+    """Response size excludes the 8-byte common header (unlike request size)."""
+    if len(data) < 8: raise ValueError("truncated DM common header")
+    size, rtag, msg_id, _ = struct.unpack_from("<HHHH", data)
+    if size + 8 != len(data): raise ValueError("DM declared/received lengths differ")
+    if rtag != tag or msg_id != DM_CMD_MAXION_CTL: return None
+    if len(data) < 24: raise ValueError("truncated DM response header")
+    lat, status = struct.unpack_from("<Qi", data, 8)
+    if status: raise RuntimeError(f"DM_CMD_MAXION_CTL failed: status {status} (latency {lat} us)")
+    if len(data) < 24 + 328: raise ValueError("truncated Maxion status response")
+    return dict(status=status, lat_us=lat, raw=data[24:24 + 328])
+
+def decode(raw):
+    if len(raw) != 328: raise ValueError("Maxion status must contain 328 bytes")
+    d = {}
+    (d["rm_max_warm"], d["rm_max_cold"], d["mtime"], d["entry"], d["hartmask"], d["flags"]) = struct.unpack_from("<IIQQQQ", raw, 0)
+    mb = raw[40:40 + 288]
+    # struct maxion_mailbox_t (device_mgmt_api_rpc_types.h): 26 x u64, dret u32[4], 2 x u64, 2 x u32, 3 x u64, 2 x u64
+    f = struct.unpack_from("<" + "Q" * 26 + "IIII" + "QQ" + "II" + "QQQ" + "QQ", mb, 0)
+    d["magic"] = f[0]; d["stage"] = f[1:5]; d["hartid"] = f[5:9]
+    d["trap"] = dict(hart=f[9], cause=f[10], epc=f[11], tval=f[12], count=f[13])
+    d["probe"] = f[16]; d["misa"] = f[17]; d["mvendorid"] = f[18]; d["marchid"] = f[19]; d["mimpid"] = f[20]
+    d["mtime_boot"] = f[21]; d["mtvec"] = f[24]; d["trap_seen"] = f[25]
+    d["dret"] = f[26:30]
+    d["next"] = dict(marker=f[32], csr=f[33], cause=f[34], epc=f[35], tval=f[36])
+    return d
+
+def misa_str(m):
+    ext = "".join(chr(ord('a') + i) for i in range(26) if m >> i & 1)
+    return f"rv{ {1: 32, 2: 64, 3: 128}.get(m >> 62, '?') }{ext}"
+
+def show(r, verbose=True):
+    d = decode(r["raw"])
+    w = d["rm_max_warm"]
+    cores = "".join("1" if w >> (4 + i) & 1 else "0" for i in range(4))
+    print(f"status={r['status']} latency={r['lat_us']} us  rm_max_warm=0x{w:x} (uncore {w & 1}, cores[0..3] {cores}, debug {w >> 12 & 1})  rm_max_cold=0x{d['rm_max_cold']:x}  mtime=0x{d['mtime']:x}")
+    print(f"params: entry=0x{d['entry']:x} hartmask=0x{d['hartmask']:x} flags=0x{d['flags']:x}")
+    st = " ".join(f"{STAGE.get(s, s)}" for s in d["stage"])
+    dr = " ".join({0xD1: "in-debug", 0xD2: "dret", 0: "-"}.get(x, hex(x)) for x in d["dret"])
+    print(f"stub:   magic=0x{d['magic']:x} stage[0..3]= {st}  hartid= {' '.join(hex(h) for h in d['hartid'])}  debug-mode exit= {dr}")
+    if d["misa"]:
+        print(f"cpu:    misa=0x{d['misa']:x} ({misa_str(d['misa'])}) mvendorid=0x{d['mvendorid']:x} marchid=0x{d['marchid']:x} mimpid=0x{d['mimpid']:x} mtime@stub=0x{d['mtime_boot']:x}")
+    print(f"probe:  value=0x{d['probe']:x}")
+    if d["trap"]["count"]:
+        t = d["trap"]; print(f"TRAP:   count={t['count']} hart={t['hart']} mcause=0x{t['cause']:x} mepc=0x{t['epc']:x} mtval=0x{t['tval']:x}")
+    if d["next"]["marker"]:
+        n = d["next"]; print(f"next:   marker=0x{n['marker']:x} csr=0x{n['csr']:x} cause=0x{n['cause']:x} epc=0x{n['epc']:x} tval=0x{n['tval']:x}")
+    return d
+
+def check_mgmt_node(st, n, sysfs=Path("/sys")):
+    expected = (sysfs / f"class/misc/et{n}_mgmt/dev").read_text().strip()
+    if not stat.S_ISCHR(st.st_mode) or expected != f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}":
+        raise ValueError(f"/dev/et{n}_mgmt does not match its sysfs misc device")
+
+
+def pci_dev(n, sysfs=Path("/sys")):
+    # et_sysfs.c exports the driver's node number on its pci_dev. It is NOT
+    # the bus enumeration index. Some drivers register a virtual misc device
+    # without a 'device' symlink. Never infer identity from cardinality/order.
+    parent = sysfs / f"class/misc/et{n}_mgmt/device"
+    physical = parent.resolve(strict=True) if os.path.lexists(parent) else None
+    matches = []
+    for pci in (sysfs / "bus/pci/devices").iterdir():
+        if (pci / "vendor").read_text().strip() != ET_VENDOR or (pci / "device").read_text().strip() != ET_SOC1:
+            continue
+        try:
+            number = int((pci / "devnum").read_text().strip(), 10)
+        except FileNotFoundError:
+            number = None  # an unbound function, or a driver without this attribute
+        actual = pci.resolve(strict=True)
+        if physical is not None and actual == physical:
+            if number not in (None, n):
+                raise ValueError("PCI misc parent and driver devnum disagree")
+            matches.append(pci)
+        elif number == n:
+            if physical is not None:
+                raise ValueError("PCI misc parent and driver devnum disagree")
+            matches.append(pci)
+    if len(matches) != 1:
+        raise ValueError(f"cannot uniquely identify PCI function for et{n}_mgmt ({len(matches)} matches)")
+    return matches[0]
+
+class Bar0:
+    def __init__(self, n, writable):
+        self.path = pci_dev(n)
+        self.fd_uc = os.open(self.path / "resource0", os.O_RDONLY | os.O_SYNC)
+        try: self.fd_wc = os.open(self.path / "resource0_wc", os.O_RDWR | os.O_SYNC) if writable else None
+        except BaseException:
+            os.close(self.fd_uc)
+            raise
+    def __enter__(self): return self
+    def __exit__(self, *exc):
+        if self.fd_wc is not None: os.close(self.fd_wc)
+        os.close(self.fd_uc)
+    def _map(self, fd, addr, length):
+        validate_range(addr, length)
+        off = addr - BAR0_DEV_BASE
+        page = mmap.PAGESIZE; base = off & ~(page - 1); delta = off - base
+        prot = mmap.PROT_READ | (mmap.PROT_WRITE if fd == self.fd_wc else 0)
+        m = mmap.mmap(fd, delta + length, mmap.MAP_SHARED, prot, offset=base)
+        return m, delta
+    def read(self, addr, length):
+        m, delta = self._map(self.fd_uc, addr, length)
+        try: return bytes(m[delta:delta + length])
+        finally: m.close()
+    def write(self, addr, data, verify=True):
+        m, delta = self._map(self.fd_wc, addr, len(data))
+        t0 = time.time()
+        try: m[delta:delta + len(data)] = data
+        finally: m.close()
+        t1 = time.time()
+        if not verify: return t1 - t0, None
+        for attempt in range(5):                     # write-combining buffers drain on their own; UC read-back proves it
+            back = self.read(addr, len(data))
+            if back == data: return t1 - t0, time.time() - t1
+            time.sleep(0.05)
+        bad = next(i for i in range(len(data)) if back[i] != data[i])
+        sys.exit(f"verify failed at device address 0x{addr + bad:x}: wrote {data[bad:bad+8].hex()} read {back[bad:bad+8].hex()}")
+
+def parse_image(spec, default_addr=None):
+    """IMAGE@ADDR -> (path, addr); a bare IMAGE takes default_addr."""
+    if "@" in spec:
+        path, addr = spec.rsplit("@", 1)
+        return path, int(addr, 0)
+    if default_addr is None: raise ValueError(f"{spec}: need IMAGE@ADDR or --addr")
+    return spec, default_addr
+
+def validate_range(addr, length):
+    if length <= 0: raise ValueError("image/read length must be nonzero")
+    if not BAR0_DEV_BASE <= addr < addr + length <= BAR0_DEV_BASE + BAR0_DEV_SIZE:
+        raise ValueError(f"0x{addr:x}+0x{length:x} is outside BAR0 physical window")
+
+
+def plan_images(specs, default_addr=None, addr=None):
+    """Snapshot ALL files and validate ALL ranges before any stop/write operation."""
+    if addr is not None and (len(specs) != 1 or "@" in specs[0]):
+        raise ValueError("--addr is only for a single bare IMAGE")
+    plan = []
+    for i, spec in enumerate(specs):
+        path, load = parse_image(spec, addr if addr is not None else (default_addr if i == 0 else None))
+        if not os.path.isfile(path): raise ValueError(f"{path}: not a regular file")
+        with open(path, "rb") as f: data = f.read()
+        validate_range(load, len(data))
+        for old_path, old_addr, old_data in plan:
+            if load < old_addr + len(old_data) and old_addr < load + len(data):
+                raise ValueError(f"overlapping images: {old_path} and {path}")
+        plan.append((path, load, data))
+    return plan
+
+
+def stage(bar, images, verify=True):
+    for path, addr, data in images:
+        if addr & 0xFFF: print(f"note: 0x{addr:x} is not page aligned")
+        tw, tv = bar.write(addr, data, verify=verify)
+        print(f"wrote {os.path.basename(path)}: {len(data)} bytes at 0x{addr:x}..0x{addr + len(data):x}"
+              + (f", read back and verified ({len(data) / tv / 1e6:.0f} MB/s)" if tv else ""))
+
+def hexdump(addr, data):
+    for i in range(0, len(data), 16):
+        chunk = data[i:i + 16]
+        print(f"{addr + i:012x}: {' '.join(f'{b:02x}' for b in chunk):<48} {''.join(chr(b) if 32 <= b < 127 else '.' for b in chunk)}")
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("-n", "--device", type=int, default=0)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status"); sub.add_parser("stop")
+    def startopts(p, require_entry=False):
+        p.add_argument("--entry", type=lambda x: int(x, 0), required=require_entry, help="nonzero next-stage device address (boot defaults to first load address)")
+        p.add_argument("--harts", type=lambda x: int(x, 0), default=0x1, help="hart mask allowed into the next stage (default 0x1)")
+        p.add_argument("--flags", type=lambda x: int(x, 0), default=0, choices=(0, 1), help="stub flags: 0 normal, 1 quiet")
+        p.add_argument("--settle", type=int, default=1000, help="requested SP delay before reporting, 0..5000 ms (default 1000)")
+        p.add_argument("--dtb", type=lambda x: int(x, 0), default=0, help="a1 for the next stage (0 = embedded)")
+        p.add_argument("--probe", type=lambda x: int(x, 0), default=0, help="address the stub reads before jumping (0 = entry)")
+    p = sub.add_parser("start"); startopts(p, require_entry=True)
+    p = sub.add_parser("write"); p.add_argument("images", nargs="+", metavar="IMAGE@ADDR"); p.add_argument("--no-verify", action="store_true")
+    p = sub.add_parser("boot"); p.add_argument("images", nargs="+", metavar="IMAGE[@ADDR]"); p.add_argument("--no-verify", action="store_true"); startopts(p)
+    p = sub.add_parser("wake"); p.add_argument("--harts", type=lambda x: int(x, 0), required=True)
+    p = sub.add_parser("read"); p.add_argument("addr", type=lambda x: int(x, 0)); p.add_argument("length", type=lambda x: int(x, 0))
+    for name in ("write", "boot"):
+        sub.choices[name].add_argument("--addr", type=lambda x: int(x, 0), help="legacy single-image load address")
+    a = ap.parse_args()
+    if a.device < 0: ap.error("device must be nonnegative")
+    if hasattr(a, "harts") and not 1 <= a.harts <= 0xf: ap.error("harts must be 0x1..0xf")
+    if hasattr(a, "settle") and not 0 <= a.settle <= 5000: ap.error("settle must be 0..5000 ms")
+    if getattr(a, "entry", None) == 0: ap.error("entry must be nonzero; no flash fallback")
+    for name in ("entry", "dtb", "probe"):
+        value = getattr(a, name, None)
+        if value is not None and not 0 <= value <= 0xffffffffffffffff: ap.error(f"{name} must fit u64")
+    images = None
+    if a.cmd in ("write", "boot"):
+        images = plan_images(a.images, DEFAULT_LOAD if a.cmd == "boot" else None, a.addr)
+
+    if a.cmd == "read": validate_range(a.addr, a.length)
+    with Dev(a.device) as dev:
+        if a.cmd == "read":
+            with Bar0(a.device, writable=False) as bar: hexdump(a.addr, bar.read(a.addr, a.length))
+            return
+        if a.cmd in ("status", "stop", "wake"):
+            op = {"status": OP_STATUS, "stop": OP_STOP, "wake": OP_WAKE}[a.cmd]
+            show(dev.request(op, hartmask=getattr(a, "harts", 0)))
+            return
+        first_addr = None
+        if a.cmd in ("write", "boot"):
+            first_addr = images[0][1]
+            # Open BAR resources before resetting too; file contents are already snapshotted.
+            with Bar0(a.device, writable=True) as bar:
+                r = dev.request(OP_STOP)
+                print(f"stopped (rm_max_warm=0x{decode(r['raw'])['rm_max_warm']:x}), staging {len(images)} image(s)")
+                stage(bar, images, verify=not a.no_verify)
+            if a.cmd == "write": return
+        entry = a.entry if a.entry is not None else first_addr
+        r = dev.request(OP_START, hartmask=a.harts, settle_ms=a.settle, flags=a.flags, entry=entry, dtb=a.dtb, probe=a.probe,
+                        timeout=10 + a.settle / 1000)
+        print(f"START accepted: entry=0x{entry:x} dtb=0x{a.dtb:x} harts=0x{a.harts:x} flags=0x{a.flags:x}, requested delay {a.settle} ms; payload boot not verified")
+        show(r)
+
+if __name__ == "__main__":
+    try: main()
+    except (OSError, ValueError, RuntimeError, TimeoutError) as e:
+        sys.exit(f"et-maxion: {e}")
