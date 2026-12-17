@@ -1,6 +1,0 @@
-# OpenSBI for the ET-SoC-1 Maxion cores
-
-This branch contains the SP BL2 boot support, not the OpenSBI build files. See
-[Booting the ET-SoC-1 Maxion cores](../../../doc/Maxion/MaxionBringup.md) for the
-host-staged boot path. Use the `pr/maxion-opensbi` companion branch
-for the generic-platform device tree, S-mode hello payload, and build script.
