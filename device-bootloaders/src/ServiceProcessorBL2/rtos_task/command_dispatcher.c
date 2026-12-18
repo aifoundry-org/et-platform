@@ -21,6 +21,9 @@
 #include "trace.h"
 #include "command_dispatcher.h"
 #include "mdi_debug_task.h"
+#if LINUX_MODE
+#include "bl2_maxion_service.h"
+#endif
 
 #include "sp_host_iface.h"
 
@@ -193,6 +196,12 @@ static inline int8_t pc_vq_process_pending_command(vq_cb_t *vq_cached, vq_cb_t *
                 /* Process cache controls cmds*/
                 cache_control_process_cmd(tag_id, msg_id, (void *)buffer);
                 break;
+#if LINUX_MODE
+            case DM_CMD_MAXION_CTL:
+                /* Stop/start/query the Maxion cores (host-staged images) */
+                maxion_service_process_request(tag_id, buffer, (uint32_t)pop_ret_val);
+                break;
+#endif
             default:
                 Log_Write(LOG_LEVEL_ERROR, "[PC VQ] Invalid message id: %d\r\n", msg_id);
                 Log_Write(LOG_LEVEL_ERROR, "message length: %d, buffer:\r\n", pop_ret_val);

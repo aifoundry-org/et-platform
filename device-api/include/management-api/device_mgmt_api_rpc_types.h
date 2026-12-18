@@ -1594,4 +1594,85 @@ struct device_mgmt_pvt_samples_rsp_t
     struct pvt_samples_t samples;         /**< Samples */
 } __attribute__((packed, aligned(8)));
 
+/*! \struct maxion_ctl_req_t
+    \brief Request for DM_CMD_MAXION_CTL (see enum MAXION_CTL_OP)
+*/
+struct maxion_ctl_req_t
+{
+    maxion_ctl_op_e op;    /**< enum MAXION_CTL_OP */
+    uint8_t hartmask;      /**< START: handoff mask. WAKE: CLINT MSIP mask. Bit n selects hart slot n (mhartid & 3). */
+    uint16_t settle_ms;    /**< START: nominal scheduler delay before reporting, capped at 5000 ms */
+    uint32_t flags;        /**< START: MAXION_BOOT_FLAG_QUIET; other bits are ignored */
+    uint64_t entry;        /**< START: next-stage entry (device address), must be nonzero */
+    uint64_t dtb;          /**< START: a1 for the next stage (0 = DTB embedded in the next stage) */
+    uint64_t probe;        /**< START: address the stub reads 8 bytes from before jumping (0 = entry) */
+} __attribute__((packed));
+
+/*! \struct maxion_mailbox_t
+    \brief Snapshot of the first 0x120 bytes of the Maxion-to-SP mailbox at 0x30000000.
+    Boot status is cleared before release. Reads are not atomic with respect to the running harts.
+*/
+struct maxion_mailbox_t
+{
+    uint64_t magic;        /**< +0x000 0xDEADBEEF after the primary hart publishes its boot status */
+    uint64_t stage[4];     /**< +0x008 per hart slot: 1 alive, 2 primary ready, 3 handing off */
+    uint64_t hartid[4];    /**< +0x028 raw mhartid per slot */
+    uint64_t trap_hart;    /**< +0x048 last unexpected trap taken inside the stub: hart, mcause, mepc, mtval, count */
+    uint64_t trap_cause;   /**< +0x050 */
+    uint64_t trap_epc;     /**< +0x058 */
+    uint64_t trap_tval;    /**< +0x060 */
+    uint64_t trap_count;   /**< +0x068 */
+    uint64_t reserved0[2]; /**< +0x070 */
+    uint64_t probe;        /**< +0x080 the 8 bytes read from the probe address */
+    uint64_t misa;         /**< +0x088 */
+    uint64_t mvendorid;    /**< +0x090 */
+    uint64_t marchid;      /**< +0x098 */
+    uint64_t mimpid;       /**< +0x0A0 */
+    uint64_t mtime_boot;   /**< +0x0A8 CLINT mtime when the stub ran */
+    uint64_t amo;          /**< +0x0B0 reserved (former AMO probe) */
+    uint64_t lrsc;         /**< +0x0B8 reserved (former LR/SC probe) */
+    uint64_t mtvec;        /**< +0x0C0 mtvec read back */
+    uint64_t trap_seen;    /**< +0x0C8 7 once the stub's trap handler was entered */
+    uint32_t dret[4];      /**< +0x0D0 per hart slot: 0xD1 before, 0xD2 after leaving debug mode */
+    uint64_t reserved1[2]; /**< +0x0E0 */
+    uint32_t next_marker;  /**< +0x0F0 optional next-stage diagnostics; not written by BL2 or the stub */
+    uint32_t next_csr;     /**< +0x0F4 */
+    uint64_t next_cause;   /**< +0x0F8 */
+    uint64_t next_epc;     /**< +0x100 */
+    uint64_t next_tval;    /**< +0x108 */
+    uint64_t reserved2[2]; /**< +0x110 */
+} __attribute__((packed));
+
+/*! \struct maxion_status_t
+    \brief Maxion state returned by every DM_CMD_MAXION_CTL
+*/
+struct maxion_status_t
+{
+    uint32_t rm_max_warm;  /**< R_SP_CRU rm_max_warm: bit 0 uncore, bits 7:4 core 0..3, bit 12 debug module (1 = out of reset) */
+    uint32_t rm_max_cold;  /**< R_SP_CRU rm_max_cold: bit 0 (1 = out of reset) */
+    uint64_t mtime;        /**< Raw CLINT mtime when the response was built */
+    uint64_t entry;        /**< current parameter block in the boot RAM: entry, hartmask, flags */
+    uint64_t hartmask;     /**< */
+    uint64_t flags;        /**< */
+    struct maxion_mailbox_t mailbox; /**< boot stub mailbox */
+} __attribute__((packed));
+
+/*! \struct device_mgmt_maxion_ctl_cmd_t
+    \brief Command to stop/start/query the Maxion cores
+*/
+struct device_mgmt_maxion_ctl_cmd_t
+{
+    dev_mgmt_cmd_header_t command_info; /**< Command header */
+    struct maxion_ctl_req_t req;        /**< Request */
+} __attribute__((packed, aligned(8)));
+
+/*! \struct device_mgmt_maxion_ctl_rsp_t
+    \brief Response of DM_CMD_MAXION_CTL
+*/
+struct device_mgmt_maxion_ctl_rsp_t
+{
+    struct dev_mgmt_rsp_header_t rsp_hdr; /**< Response header */
+    struct maxion_status_t status;        /**< Maxion state after the operation */
+} __attribute__((packed, aligned(8)));
+
 #endif /* ET_DEVICE_MGMT_API_RPC_TYPES_H */
