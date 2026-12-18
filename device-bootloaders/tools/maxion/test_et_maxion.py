@@ -89,7 +89,7 @@ class MappingTests(unittest.TestCase):
                 mx.check_mgmt_node(SimpleNamespace(st_mode=mode, st_rdev=os.makedev(10, minor)), 0, self.root)
 
 
-class ToolTests(unittest.TestCase):
+class ToolBase(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -114,6 +114,9 @@ class ToolTests(unittest.TestCase):
             mx.main()
         return output.getvalue()
 
+
+
+class ToolTests(ToolBase):
     def test_invalid_cli_fails_before_io(self):
         for args in [("start",), ("start", "--entry", "0"), ("boot", str(self.image), "--entry", "0"),
                      ("start", "--entry", "-1"), ("start", "--entry", "1", "--flags", "2"),
@@ -181,6 +184,83 @@ class ToolTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, r"status -12345 \(latency"):
             mx.parse_response(packet, 7)
 
+
+
+def make_elf(segments, entry, etype=2, machine=243, elfclass=2):
+    """A minimal ELF64: segments = [(vaddr, paddr, file bytes, memsz)]."""
+    phoff, n = 64, len(segments)
+    off = phoff + 56 * n
+    ph, body = b"", b""
+    for vaddr, paddr, data, memsz in segments:
+        ph += struct.pack("<IIQQQQQQ", 1, 5, off + len(body), vaddr, paddr, len(data), memsz, 8)
+        body += data
+    ident = b"\x7fELF" + bytes([elfclass, 1, 1]) + bytes(9)
+    eh = struct.pack("<16sHHIQQQIHHHHHH", ident, etype, machine, 1, entry, phoff, 0, 0, 64, 56, n, 0, 0, 0)
+    return eh + ph + body
+
+
+class ElfTests(ToolBase):
+    def elf(self, name, *args, **kw):
+        p = self.image.with_name(name)
+        p.write_bytes(make_elf(*args, **kw))
+        return p
+
+    def test_exec_segments_bss_and_entry(self):
+        base = mx.DEFAULT_LOAD
+        # vmlinux style: virtual addresses differ from physical ones; the entry is mapped through its segment
+        f = self.elf("k.elf", [(0xffffffff80000000, base, b"text", 4), (0xffffffff80001000, base + 0x1000, b"dd", 8)],
+                     entry=0xffffffff80000002)
+        plan, entry = mx.plan_images([str(f)], mx.DEFAULT_LOAD)
+        self.assertEqual(plan, [("k.elf PT_LOAD[0]", base, b"text"), ("k.elf PT_LOAD[1]", base + 0x1000, b"dd" + bytes(6))])
+        self.assertEqual(entry, base + 2)
+
+    def test_exec_refuses_another_address(self):
+        f = self.elf("k.elf", [(mx.DEFAULT_LOAD, mx.DEFAULT_LOAD, b"x", 1)], entry=mx.DEFAULT_LOAD)
+        self.assertEqual(mx.plan_images([f"{f}@{mx.DEFAULT_LOAD}"])[1], mx.DEFAULT_LOAD)     # its own address is fine
+        with self.assertRaisesRegex(ValueError, "relocation"):
+            mx.plan_images([f"{f}@{mx.DEFAULT_LOAD + 0x1000}"])
+
+    def test_dyn_placement(self):
+        f = self.elf("sbi.elf", [(0, 0, b"abcd", 4), (0x40000, 0x40000, b"ef", 0x100)], entry=0, etype=3)
+        plan, entry = mx.plan_images([str(f)], mx.DEFAULT_LOAD)                      # boot: default address
+        self.assertEqual([(a, len(b)) for _, a, b in plan], [(mx.DEFAULT_LOAD, 4), (mx.DEFAULT_LOAD + 0x40000, 0x100)])
+        self.assertEqual(entry, mx.DEFAULT_LOAD)
+        plan, entry = mx.plan_images([f"{f}@0x8100000000"])                          # slid to @ADDR
+        self.assertEqual((plan[1][1], entry), (0x8100040000, 0x8100000000))
+        with self.assertRaisesRegex(ValueError, "give sbi.elf@ADDR"):                  # write: no default
+            mx.plan_images([str(f)])
+        g = self.elf("linked.elf", [(mx.DEFAULT_LOAD, mx.DEFAULT_LOAD, b"z", 1)], entry=mx.DEFAULT_LOAD, etype=3)
+        self.assertEqual(mx.plan_images([str(g)])[0][0][1], mx.DEFAULT_LOAD)          # as linked when inside BAR0
+
+    def test_bad_elves(self):
+        seg = [(mx.DEFAULT_LOAD, mx.DEFAULT_LOAD, b"x", 1)]
+        for kw, msg in ((dict(machine=62), "not RISC-V"), (dict(elfclass=1), "64-bit"), (dict(etype=1), "ET_EXEC")):
+            with self.subTest(kw=kw), self.assertRaisesRegex(ValueError, msg):
+                mx.plan_images([str(self.elf("bad.elf", seg, mx.DEFAULT_LOAD, **kw))])
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            mx.plan_images([str(self.elf("bad.elf", [(mx.DEFAULT_LOAD, mx.DEFAULT_LOAD, b"xy", 1)], mx.DEFAULT_LOAD))])
+        with self.assertRaisesRegex(ValueError, "outside BAR0"):
+            mx.plan_images([str(self.elf("low.elf", [(0x1000, 0x1000, b"x", 1)], 0x1000))])
+        f = self.elf("k.elf", [(mx.DEFAULT_LOAD, mx.DEFAULT_LOAD, b"x", 0x2000)], mx.DEFAULT_LOAD)
+        with self.assertRaisesRegex(ValueError, "overlapping"):                       # BSS counts for overlap
+            mx.plan_images([str(f), f"{self.image}@{mx.DEFAULT_LOAD + 0x1000}"])
+
+    def test_boot_elf_writes_segments_then_starts_at_its_entry(self):
+        base = mx.DEFAULT_LOAD
+        f = self.elf("p.elf", [(base, base, b"code", 4), (base + 0x10000, base + 0x10000, b"", 16)], entry=base + 4)
+        order = mock.Mock()
+        order.attach_mock(self.req, "request")
+        order.attach_mock(self.wr, "write")
+        text = self.cli("boot", str(f), f"{self.image}@{base + 0x20000}", "--dtb", hex(base + 0x20000))
+        self.assertEqual(order.mock_calls, [
+            mock.call.request(mx.OP_STOP),
+            mock.call.write(base, b"code", verify=True),
+            mock.call.write(base + 0x10000, bytes(16), verify=True),
+            mock.call.write(base + 0x20000, self.image.read_bytes(), verify=True),
+            mock.call.request(mx.OP_START, hartmask=1, settle_ms=1000, flags=0, entry=base + 4,
+                              dtb=base + 0x20000, probe=0, timeout=11.0)])
+        self.assertIn("p.elf: ELF fixed (ET_EXEC), 2 segment(s), entry 0x8004200004", text)
+        self.assertIn("wrote p.elf PT_LOAD[1]: 16 bytes", text)
 
 if __name__ == "__main__":
     unittest.main()

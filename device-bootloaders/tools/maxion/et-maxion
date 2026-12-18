@@ -8,13 +8,26 @@ BAR0 (sysfs resource0: BAR0 offset 0 == device address 0x80_0400_1000, 28 GiB wi
   et-maxion status                      reset state, parameter block, boot-stub mailbox
   et-maxion stop                        cores into warm reset, L2 written back + invalidated
   et-maxion write IMAGE --addr A        legacy single-image form (also boot IMAGE --addr A)
-  et-maxion write IMAGE@ADDR ...        stop cores, stage files at device addresses, leave stopped
+  et-maxion write IMAGE[@ADDR] ...      stop cores, stage images in device memory, leave stopped
   et-maxion start --entry A ...         boot stub + parameter block, release to nonzero entry, report
-  et-maxion boot IMAGE[@ADDR] [IMAGE@ADDR ...] [--entry A] [--dtb A] [--harts M] ...
-                                        stop + write + start in one go; the first image defaults to
-                                        0x8004200000 and is the entry unless --entry says otherwise
+  et-maxion boot IMAGE[@ADDR] [IMAGE[@ADDR] ...] [--entry A] [--dtb A] [--harts M] ...
+                                        stop + write + start in one go; the entry is the first
+                                        image's (see below) unless --entry says otherwise
   et-maxion wake --harts M              CLINT software interrupt to the harts in M
   et-maxion read ADDR LEN               hexdump device memory through BAR0
+
+IMAGE is a raw binary or an ELF (detected by its magic; 64-bit little-endian RISC-V only):
+  raw              written as is at ADDR; the first image of `boot` defaults to 0x8004200000 and
+                   is the entry
+  ELF, ET_EXEC     every PT_LOAD segment at its physical address (p_paddr), p_memsz - p_filesz
+                   bytes zero-filled (BSS); entry = e_entry; @ADDR is refused (the ELF is linked
+                   for fixed addresses)
+  ELF, ET_DYN      position-independent (OpenSBI builds are): loaded as linked when that lies in
+                   the BAR0 window, else at @ADDR (lowest segment there, the rest and the entry
+                   slid with it), else, as the first image of `boot`, at 0x8004200000. The payload
+                   relocates itself; the tool applies no relocations.
+Only PT_LOAD contents are written (that includes the ELF headers when the linker put them in a
+segment); gaps between segments keep whatever device memory held.
 
 For exclusive use on a quiesced card only: no SDK jobs, firmware updates or PCI
 hotplug/rebind. The tool neither authenticates payloads nor reserves memory.
@@ -218,13 +231,60 @@ class Bar0:
         bad = next(i for i in range(len(data)) if back[i] != data[i])
         sys.exit(f"verify failed at device address 0x{addr + bad:x}: wrote {data[bad:bad+8].hex()} read {back[bad:bad+8].hex()}")
 
-def parse_image(spec, default_addr=None):
-    """IMAGE@ADDR -> (path, addr); a bare IMAGE takes default_addr."""
+def split_image(spec):
+    """IMAGE[@ADDR] -> (path, addr or None)."""
     if "@" in spec:
         path, addr = spec.rsplit("@", 1)
         return path, int(addr, 0)
-    if default_addr is None: raise ValueError(f"{spec}: need IMAGE@ADDR or --addr")
-    return spec, default_addr
+    return spec, None
+
+
+ELF_MAGIC = b"\x7fELF"
+EM_RISCV, ET_EXEC, ET_DYN, PT_LOAD = 243, 2, 3, 1
+EHDR = struct.Struct("<16sHHIQQQIHHHHHH")
+PHDR = struct.Struct("<IIQQQQQQ")
+
+
+def in_window(lo, hi):
+    return BAR0_DEV_BASE <= lo < hi <= BAR0_DEV_BASE + BAR0_DEV_SIZE
+
+
+def load_elf(name, data, addr=None, default_addr=None):
+    """An ELF file -> ([(label, device address, bytes incl. zeroed BSS)], entry, description).
+    ET_EXEC goes to p_paddr; ET_DYN as linked, at addr, or at default_addr (see the module help)."""
+    if len(data) < EHDR.size: raise ValueError(f"{name}: truncated ELF header")
+    ident, etype, machine, _, entry, phoff, _, _, _, phentsize, phnum, _, _, _ = EHDR.unpack_from(data)
+    if ident[4] != 2 or ident[5] != 1: raise ValueError(f"{name}: not a 64-bit little-endian ELF")
+    if machine != EM_RISCV: raise ValueError(f"{name}: ELF machine {machine}, not RISC-V ({EM_RISCV})")
+    if etype not in (ET_EXEC, ET_DYN): raise ValueError(f"{name}: ELF type {etype} is neither ET_EXEC nor ET_DYN")
+    if phnum == 0 or phentsize < PHDR.size or phoff + phnum * phentsize > len(data):
+        raise ValueError(f"{name}: bad program header table")
+    segs = []
+    for i in range(phnum):
+        ptype, _, off, vaddr, paddr, filesz, memsz, _ = PHDR.unpack_from(data, phoff + i * phentsize)
+        if ptype != PT_LOAD or memsz == 0: continue
+        if filesz > memsz or off + filesz > len(data): raise ValueError(f"{name}: PT_LOAD {i} exceeds the file")
+        segs.append((i, vaddr, paddr, data[off:off + filesz] + bytes(memsz - filesz)))
+    if not segs: raise ValueError(f"{name}: no PT_LOAD segment")
+    lo = min(p for _, _, p, _ in segs); hi = max(p + len(b) for _, _, p, b in segs)
+    if etype == ET_EXEC:
+        if addr is not None and addr != lo:
+            raise ValueError(f"{name}: ET_EXEC is linked at 0x{lo:x}; @0x{addr:x} would need relocation (drop @ADDR)")
+        bias, how = 0, "fixed (ET_EXEC)"
+    elif addr is not None:
+        bias, how = addr - lo, f"position-independent (ET_DYN), slid to 0x{addr:x}"
+    elif in_window(lo, hi):
+        bias, how = 0, "position-independent (ET_DYN), as linked"
+    elif default_addr is not None:
+        bias, how = default_addr - lo, f"position-independent (ET_DYN) linked at 0x{lo:x}, placed at 0x{default_addr:x}"
+    else:
+        raise ValueError(f"{name}: position-independent ELF linked at 0x{lo:x}, outside BAR0: give {name}@ADDR")
+    for _, vaddr, paddr, b in segs:                 # entry: e_entry is virtual; map it through its segment
+        if vaddr <= entry < vaddr + len(b):
+            entry = entry - vaddr + paddr; break
+    entry += bias
+    out = [(f"{name} PT_LOAD[{i}]", (p + bias) & 0xffffffffffffffff, b) for i, _, p, b in segs]
+    return out, entry, f"{name}: ELF {how}, {len(out)} segment(s), entry 0x{entry:x}"
 
 def validate_range(addr, length):
     if length <= 0: raise ValueError("image/read length must be nonzero")
@@ -232,28 +292,42 @@ def validate_range(addr, length):
         raise ValueError(f"0x{addr:x}+0x{length:x} is outside BAR0 physical window")
 
 
-def plan_images(specs, default_addr=None, addr=None):
-    """Snapshot ALL files and validate ALL ranges before any stop/write operation."""
+def plan_images(specs, default_addr=None, addr=None, notes=None):
+    """Snapshot ALL files and validate ALL ranges before any stop/write operation.
+    Returns ([(label, device address, bytes)], entry of the first image)."""
     if addr is not None and (len(specs) != 1 or "@" in specs[0]):
         raise ValueError("--addr is only for a single bare IMAGE")
-    plan = []
+    plan, first_entry = [], None
     for i, spec in enumerate(specs):
-        path, load = parse_image(spec, addr if addr is not None else (default_addr if i == 0 else None))
+        path, load = split_image(spec)
+        if addr is not None: load = addr
+        dflt = default_addr if i == 0 else None
         if not os.path.isfile(path): raise ValueError(f"{path}: not a regular file")
         with open(path, "rb") as f: data = f.read()
-        validate_range(load, len(data))
-        for old_path, old_addr, old_data in plan:
-            if load < old_addr + len(old_data) and old_addr < load + len(data):
-                raise ValueError(f"overlapping images: {old_path} and {path}")
-        plan.append((path, load, data))
-    return plan
+        name = os.path.basename(path)
+        if data[:4] == ELF_MAGIC:
+            parts, entry, note = load_elf(name, data, load, dflt)
+            if notes is not None: notes.append(note)
+        else:
+            load = load if load is not None else dflt
+            if load is None: raise ValueError(f"{spec}: need IMAGE@ADDR or --addr")
+            parts, entry = [(name, load, data)], load
+        for label, a, b in parts:
+            try: validate_range(a, len(b))
+            except ValueError as e: raise ValueError(f"{label}: {e}")
+            for old_label, old_addr, old_data in plan:
+                if a < old_addr + len(old_data) and old_addr < a + len(b):
+                    raise ValueError(f"overlapping images: {old_label} and {label}")
+            plan.append((label, a, b))
+        if i == 0: first_entry = entry
+    return plan, first_entry
 
 
 def stage(bar, images, verify=True):
-    for path, addr, data in images:
+    for label, addr, data in images:
         if addr & 0xFFF: print(f"note: 0x{addr:x} is not page aligned")
         tw, tv = bar.write(addr, data, verify=verify)
-        print(f"wrote {os.path.basename(path)}: {len(data)} bytes at 0x{addr:x}..0x{addr + len(data):x}"
+        print(f"wrote {label}: {len(data)} bytes at 0x{addr:x}..0x{addr + len(data):x}"
               + (f", read back and verified ({len(data) / tv / 1e6:.0f} MB/s)" if tv else ""))
 
 def hexdump(addr, data):
@@ -288,9 +362,11 @@ def main():
     for name in ("entry", "dtb", "probe"):
         value = getattr(a, name, None)
         if value is not None and not 0 <= value <= 0xffffffffffffffff: ap.error(f"{name} must fit u64")
-    images = None
+    images, first_entry = None, None
     if a.cmd in ("write", "boot"):
-        images = plan_images(a.images, DEFAULT_LOAD if a.cmd == "boot" else None, a.addr)
+        notes = []
+        images, first_entry = plan_images(a.images, DEFAULT_LOAD if a.cmd == "boot" else None, a.addr, notes)
+        for n in notes: print(n)
 
     if a.cmd == "read": validate_range(a.addr, a.length)
     with Dev(a.device) as dev:
@@ -301,16 +377,15 @@ def main():
             op = {"status": OP_STATUS, "stop": OP_STOP, "wake": OP_WAKE}[a.cmd]
             show(dev.request(op, hartmask=getattr(a, "harts", 0)))
             return
-        first_addr = None
         if a.cmd in ("write", "boot"):
-            first_addr = images[0][1]
             # Open BAR resources before resetting too; file contents are already snapshotted.
             with Bar0(a.device, writable=True) as bar:
                 r = dev.request(OP_STOP)
                 print(f"stopped (rm_max_warm=0x{decode(r['raw'])['rm_max_warm']:x}), staging {len(images)} image(s)")
                 stage(bar, images, verify=not a.no_verify)
             if a.cmd == "write": return
-        entry = a.entry if a.entry is not None else first_addr
+        entry = a.entry if a.entry is not None else first_entry
+        if not entry: sys.exit("et-maxion: the first image's entry is 0; give --entry")
         r = dev.request(OP_START, hartmask=a.harts, settle_ms=a.settle, flags=a.flags, entry=entry, dtb=a.dtb, probe=a.probe,
                         timeout=10 + a.settle / 1000)
         print(f"START accepted: entry=0x{entry:x} dtb=0x{a.dtb:x} harts=0x{a.harts:x} flags=0x{a.flags:x}, requested delay {a.settle} ms; payload boot not verified")

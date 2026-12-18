@@ -42,6 +42,14 @@ memory or authenticate a host-staged payload.
    payload booted. `WAKE` asserts CLINT software interrupts for the selected
    harts; it does not change their handoff mask.
 
+`et-maxion` (installed to `bin/` with the other host tools) does these steps
+for you: `et-maxion boot IMAGE` stops the cores, writes every image through
+BAR0 and reads it back, then sends `START`. An ELF image is loaded by its
+`PT_LOAD` segments, with BSS zero-filled, and `START` uses its entry point, so
+a fixed-address ELF needs no address or `--entry`. A raw binary takes
+`IMAGE@ADDR` and `--entry`. Run `et-maxion boot --help` for the rules on
+relocatable ELFs and extra images such as a DTB.
+
 At handoff, `a0` is the raw `mhartid`, `a1` is the DTB address from `START`
 (zero if the payload embeds its DTB), and `a2` points to the stub parameter
 block. The payload runs in machine mode.
