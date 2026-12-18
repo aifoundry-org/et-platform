@@ -382,8 +382,17 @@ static void taskMain(void *pvParameters)
 
     /* The Maxion rail powers up at 600 mV; Maxion_Init raises it to the VMIN LUT voltage for
        MAXION_MAX_MHZ before the PLLs are programmed. PLL targets: 933 MHz uncore, 1 GHz core. */
-    Maxion_Init(MAXION_PLL_MHZ_933, MAXION_PLL_MHZ_1000, MAXION_MAX_MHZ);
-    Maxion_Boot();
+    status = Maxion_Init(MAXION_PLL_MHZ_933, MAXION_PLL_MHZ_1000, MAXION_MAX_MHZ);
+    if (status == SUCCESS)
+    {
+        Maxion_Boot();
+    }
+    else
+    {
+        /* Maxion_Init() logged the failing step. The Maxion is not needed for the rest of the boot:
+           keep its cores in reset (DM_CMD_MAXION_CTL START refuses too) and carry on. */
+        Log_Write(LOG_LEVEL_CRITICAL, "MAXION: init failed (%d), cores stay in reset\r\n", status);
+    }
 
 #endif
 

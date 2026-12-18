@@ -22,8 +22,10 @@ void Maxion_Set_BootVector(uint64_t address);
 void Maxion_Fill_Bootram_With_Nops(void);
 int Maxion_Configure_PLL_Core(uint8_t mode);
 int Maxion_Configure_PLL_Uncore(uint8_t mode);
+/* Set the rail for maxMhz, release the Maxion from cold reset and lock both PLLs. Returns 0 or the
+   first error; on error the cores stay in warm reset and Maxion_Start() refuses. */
 int Maxion_Init(uint8_t pllModeUncore, uint8_t pllModeCore, uint16_t maxMhz);
-void Maxion_SetVoltage(uint8_t voltage);
+int Maxion_SetVoltage(uint8_t voltage);
 
 struct maxion_ctl_req_t;
 struct maxion_status_t;
@@ -32,7 +34,7 @@ struct maxion_status_t;
 void Maxion_Boot(void);
 /* Hold the cores in warm reset and write back/invalidate the I/O-shire L2. */
 int Maxion_Stop(void);
-/* Warm restart into req->entry; return an error if entry is 0 or cache eviction fails. */
+/* Warm restart into req->entry; return an error if Maxion_Init() failed, entry is 0 or cache eviction fails. */
 int Maxion_Start(const struct maxion_ctl_req_t *req);
 void Maxion_Wake_Harts(uint64_t hartmask);
 void Maxion_Get_Status(struct maxion_status_t *st);

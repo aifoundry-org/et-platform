@@ -57,8 +57,14 @@ snapshot is not atomic, and a handoff marker does not report payload progress.
 - PU PLIC MMIO contexts `0..7` are `S0,M0,S1,M1,S2,M2,S3,M3`, not the logical
   target IDs. The PLIC is shared with the SP and Master Minion; use companion
   OpenSBI builds that preserve existing source priorities.
-- The firmware programs nominal PLL targets of 933 MHz uncore and 1 GHz core.
-  BL2 reports raw CLINT ticks, not a calibrated rate.
+- The firmware programs nominal PLL targets of 933 MHz uncore and 1 GHz core,
+  after raising the Maxion rail to the VMIN LUT voltage for 1 GHz (850 mV on
+  the lab cards; the rail powers up at 600 mV, where the PLLs lock only now and
+  then and SP writes into the boot RAM read back corrupted). The SP console
+  prints the requested and read-back rail. If the rail or a PLL fails, BL2
+  keeps the cores in reset and `START` returns that error (`et-maxion` names
+  it). BL2 reports raw CLINT ticks, not a calibrated rate; with the uncore at
+  933 MHz the CLINT runs at 9.33 MHz.
 - Neither the payload nor OpenSBI's relocated DTB is reserved from the host
   allocator by this code. Do not run SDK workloads or perform an OTA update
   while a payload occupies the SP scratch window.

@@ -31,7 +31,8 @@ void maxion_service_process_request(tag_id_t tag_id, const void *buffer, uint32_
                 status = Maxion_Stop() == 0 ? STATUS_SUCCESS : GENERAL_ERROR;
                 break;
             case MAXION_CTL_OP_START:
-                status = Maxion_Start(&cmd->req) == 0 ? STATUS_SUCCESS : GENERAL_ERROR;
+                /* 0, GENERAL_ERROR, or the Maxion_Init() error that keeps the cores in reset */
+                status = Maxion_Start(&cmd->req);
                 break;
             case MAXION_CTL_OP_WAKE:
                 Maxion_Wake_Harts(cmd->req.hartmask);

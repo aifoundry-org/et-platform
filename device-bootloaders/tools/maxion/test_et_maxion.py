@@ -173,6 +173,14 @@ class ToolTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             mx.parse_response(packet[:-1], 7)
 
+    def test_error_status_is_named(self):
+        packet = struct.pack("<HHHHQi4x", 344, 7, 75, 0, 42, -17001) + bytes(328)
+        with self.assertRaisesRegex(RuntimeError, "-17001 .*ERROR_MAXION_NOT_CLOCKED"):
+            mx.parse_response(packet, 7)
+        packet = struct.pack("<HHHHQi4x", 344, 7, 75, 0, 42, -12345) + bytes(328)
+        with self.assertRaisesRegex(RuntimeError, r"status -12345 \(latency"):
+            mx.parse_response(packet, 7)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,6 +87,16 @@ class Dev:
         os.close(self.fd)
 
 
+# BL2 error codes a DM_CMD_MAXION_CTL can return (bl_error_code.h)
+STATUS_NAMES = {
+    -1: "GENERAL_ERROR: bad request, or the L2 eviction before a restart failed",
+    -15000: "ERROR_SP_PLL_CONFIG_DATA_NOT_FOUND: BL2 asked for a Maxion PLL mode it has no table entry for; cores held in reset",
+    -15001: "ERROR_SP_PLL_PLL_LOCK_TIMEOUT: a Maxion PLL did not lock at boot; cores held in reset",
+    -17000: "ERROR_MAXION_RAIL_VOLTAGE: the Maxion rail was refused or reads back low at boot; cores held in reset",
+    -17001: "ERROR_MAXION_NOT_CLOCKED: Maxion_Init() has not completed; cores held in reset",
+}
+
+
 def parse_response(data, tag):
     """Response size excludes the 8-byte common header (unlike request size)."""
     if len(data) < 8: raise ValueError("truncated DM common header")
@@ -95,7 +105,9 @@ def parse_response(data, tag):
     if rtag != tag or msg_id != DM_CMD_MAXION_CTL: return None
     if len(data) < 24: raise ValueError("truncated DM response header")
     lat, status = struct.unpack_from("<Qi", data, 8)
-    if status: raise RuntimeError(f"DM_CMD_MAXION_CTL failed: status {status} (latency {lat} us)")
+    if status:
+        why = STATUS_NAMES.get(status)
+        raise RuntimeError(f"DM_CMD_MAXION_CTL failed: status {status}{f' ({why})' if why else ''} (latency {lat} us)")
     if len(data) < 24 + 328: raise ValueError("truncated Maxion status response")
     return dict(status=status, lat_us=lat, raw=data[24:24 + 328])
 
