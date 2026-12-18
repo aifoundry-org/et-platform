@@ -380,12 +380,9 @@ static void taskMain(void *pvParameters)
         Log_Write(LOG_LEVEL_CRITICAL, "MAIN:[txt] eMMC flash is not present\r\n");
     }
 
-    //default Minion runtime would let Maxion rail be on 600mV
-    //thus we must make sure correct voltage for Maxion is set
-    //nominal Maxion voltage is 850mV
-
-    /* PLL targets: 933 MHz uncore, 1 GHz core. */
-    Maxion_Init(MAXION_PLL_MHZ_933, MAXION_PLL_MHZ_1000);
+    /* The Maxion rail powers up at 600 mV; Maxion_Init raises it to the VMIN LUT voltage for
+       MAXION_MAX_MHZ before the PLLs are programmed. PLL targets: 933 MHz uncore, 1 GHz core. */
+    Maxion_Init(MAXION_PLL_MHZ_933, MAXION_PLL_MHZ_1000, MAXION_MAX_MHZ);
     Maxion_Boot();
 
 #endif
