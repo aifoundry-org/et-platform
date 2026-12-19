@@ -23,6 +23,7 @@
 #include "mdi_debug_task.h"
 #if MAXION_MODE
 #include "bl2_maxion_service.h"
+#include "maxion_configuration.h"
 #endif
 
 #include "sp_host_iface.h"
@@ -61,6 +62,17 @@ static void vqueue_pcie_isr(void)
     volatile uint32_t *const ipi_clear_ptr = (volatile uint32_t *)(R_PU_TRG_PCIE_SP_BASEADDR);
 
     *ipi_clear_ptr = ipi_trigger;
+
+#if MAXION_MODE
+    if (ipi_trigger & MAXION_HOST_DOORBELL_BIT)
+    {
+        Maxion_Host_Doorbell();
+        if (ipi_trigger == MAXION_HOST_DOORBELL_BIT)
+        {
+            return;
+        }
+    }
+#endif
 
     xTaskNotifyFromISR(g_pc_vq_task_handle, ipi_trigger, eSetBits, &xHigherPriorityTaskWoken);
     portYIELD_FROM_ISR(xHigherPriorityTaskWoken);

@@ -38,4 +38,10 @@ int Maxion_Stop(void);
 int Maxion_Start(const struct maxion_ctl_req_t *req);
 void Maxion_Get_Status(struct maxion_status_t *st);
 
+/* Host -> Maxion doorbell: the host sets this bit in the TRG_PCIE IPI trigger (BAR2), the SP
+   relays it as PU PLIC source 13 (PU TIMER8, otherwise unused). The Maxion handler must ack
+   (TIMER8 control = 0, then read TIMER8 EOI) before it looks for work. */
+#define MAXION_HOST_DOORBELL_BIT (1u << 27)
+void Maxion_Host_Doorbell(void);
+
 #endif // __MAXION_CONFIGURATION_H__
