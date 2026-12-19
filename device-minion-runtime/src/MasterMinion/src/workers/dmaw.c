@@ -136,6 +136,14 @@ void DMAW_Init(void)
         atomic_store_local_64(&DMAW_Write_CB.chan_status_cb[i].dmaw_cycles.prev_cycles, 0U);
     }
 
+    /* Hand the Maxion its channel pair: never IDLE, so never reserved, started or aborted here */
+    atomic_store_local_32(
+        &DMAW_Read_CB.chan_status_cb[PCIE_DMA_RD_CHANNEL_MAXION].status.channel_state,
+        DMA_CHAN_STATE_EXTERNAL);
+    atomic_store_local_32(
+        &DMAW_Write_CB.chan_status_cb[PCIE_DMA_WRT_CHANNEL_MAXION].status.channel_state,
+        DMA_CHAN_STATE_EXTERNAL);
+
     return;
 }
 
@@ -1455,7 +1463,10 @@ void DMAW_Launch(uint32_t hart_id)
 
         for (dma_chan_id = DMA_CHAN_ID_READ_0; dma_chan_id <= DMA_CHAN_ID_READ_3; dma_chan_id++)
         {
-            dma_configure_read(dma_chan_id);
+            if (dma_chan_id != PCIE_DMA_RD_CHANNEL_MAXION)
+            {
+                dma_configure_read(dma_chan_id);
+            }
         }
 
         /* Launch DMA read worker, this function never returns. */
@@ -1468,7 +1479,10 @@ void DMAW_Launch(uint32_t hart_id)
 
         for (dma_chan_id = DMA_CHAN_ID_WRITE_0; dma_chan_id <= DMA_CHAN_ID_WRITE_3; dma_chan_id++)
         {
-            dma_configure_write(dma_chan_id);
+            if (dma_chan_id != PCIE_DMA_WRT_CHANNEL_MAXION)
+            {
+                dma_configure_write(dma_chan_id);
+            }
         }
 
         /* Launch DMA read worker, this function never returns. */

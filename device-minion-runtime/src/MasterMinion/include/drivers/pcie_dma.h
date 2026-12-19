@@ -27,6 +27,10 @@
 #define PCIE_DMA_WRT_CHANNEL_COUNT 4
 #define PCIE_DMA_CHANNEL_COUNT     (PCIE_DMA_RD_CHANNEL_COUNT + PCIE_DMA_WRT_CHANNEL_COUNT)
 
+/* Read/write channel 3 belong to the Maxion: MM leaves their registers (incl. LLP) alone. */
+#define PCIE_DMA_RD_CHANNEL_MAXION 3
+#define PCIE_DMA_WRT_CHANNEL_MAXION 3
+
 /*! \enum dma_flags_e
     \brief Enum that provides DMA flag to set a specific DMA action.
 */

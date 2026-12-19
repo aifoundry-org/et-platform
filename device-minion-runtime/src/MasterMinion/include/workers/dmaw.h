@@ -59,7 +59,8 @@ typedef enum {
     DMA_CHAN_STATE_RESERVED = 1,
     DMA_CHAN_STATE_IN_USE = 2,
     DMA_CHAN_STATE_ERROR = 3,
-    DMA_CHAN_STATE_ABORTING = 4
+    DMA_CHAN_STATE_ABORTING = 4,
+    DMA_CHAN_STATE_EXTERNAL = 5 /* owned by the Maxion; MM never reserves, starts or aborts it */
 } dma_chan_state_e;
 
 /*! \enum dma_chan_type_e
