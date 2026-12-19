@@ -22,6 +22,7 @@ et-soc1-y := et_io.o \
 	       et_dma.o \
 	       et_p2pdma.o \
 	       et_pci_dev.o \
+	       et_ethlink.o \
 	       et-soc1-pcie.o
 else
 et-soc1-y := et_io_loopback.o \

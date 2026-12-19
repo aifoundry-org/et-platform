@@ -176,6 +176,7 @@ struct et_pci_dev {
 	struct workqueue_struct *reset_workqueue;
 	struct work_struct isr_work;
 	struct et_sysfs_data sysfs_data;
+	struct et_ethlink *ethlink;	/* Maxion Ethernet link, et_ethlink.c */
 };
 
 int et_map_bar(struct et_pci_dev *et_dev, const struct et_bar_mapping *bm_info,

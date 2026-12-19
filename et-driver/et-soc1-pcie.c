@@ -34,6 +34,7 @@
 #include "et_event_handler.h"
 #include "et_fw_update.h"
 #include "et_io.h"
+#include "et_ethlink_host.h"
 #include "et_ioctl.h"
 #include "et_p2pdma.h"
 #include "et_pci_dev.h"
@@ -2638,6 +2639,7 @@ static int init_et_pci_dev(struct et_pci_dev *et_dev, bool miscdev_create)
 	}
 
 	et_dev->is_initialized = true;
+	et_ethlink_attach(et_dev);
 
 	return rv;
 
@@ -2676,6 +2678,7 @@ static void uninit_et_pci_dev(struct et_pci_dev *et_dev, bool miscdev_destroy)
 {
 	struct pci_dev *pdev = et_dev->pdev;
 
+	et_ethlink_detach(et_dev);
 	et_ops_dev_destroy(et_dev, miscdev_destroy);
 	et_mgmt_dev_destroy(et_dev, miscdev_destroy);
 
@@ -2787,6 +2790,10 @@ static int esperanto_pcie_probe(struct pci_dev *pdev,
 		goto error_destroy_et_pci_dev;
 	}
 
+	rv = et_ethlink_init(et_dev);
+	if (rv)
+		goto error_destroy_et_pci_dev;
+
 	rv = pci_save_state(pdev);
 	if (rv)
 		dev_warn(&pdev->dev, "couldn't save PCI state\n");
@@ -2842,6 +2849,7 @@ error_free_saved_state:
 	et_dev->pstate = NULL;
 
 error_destroy_et_pci_dev:
+	et_ethlink_exit(et_dev);
 	destroy_et_pci_dev(et_dev);
 	pci_set_drvdata(pdev, NULL);
 
@@ -2860,6 +2868,7 @@ static void esperanto_pcie_remove(struct pci_dev *pdev)
 	if (!et_dev)
 		return;
 
+	et_ethlink_exit(et_dev);
 	cancel_work_sync(&et_dev->isr_work);
 	destroy_workqueue(et_dev->reset_workqueue);
 
