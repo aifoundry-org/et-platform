@@ -33,6 +33,7 @@
 #include "maxion_bootrom.h"
 #include "maxion_stub_layout.h"
 #include "bl2_cache_control.h" /* SC_BANK_NUM */
+#include "hwinc/pu_timer.h"
 
 /*! \def SC_BANK_BROADCAST
     \brief Shire cache bank broadcast ID
@@ -295,6 +296,19 @@ static inline uint64_t mbox_read64(uint32_t offset)
 /* Read a mailbox field by name, e.g. MBOX_GET(stage[1]); the field type picks the access width. */
 #define MBOX_GET(field)                                                                       \
     _Generic((((const struct mx_mailbox *)0)->field), uint32_t: mbox_read32, uint64_t: mbox_read64)(MB(field))
+
+/* Called from the TRG_PCIE ISR. Fires PU TIMER8 after one tick (user-defined mode, unmasked);
+   it keeps the PLIC line asserted until the Maxion disables it. */
+void Maxion_Host_Doorbell(void)
+{
+    if (gs_maxion_init_status != SUCCESS)
+    {
+        return;
+    }
+    iowrite32(R_PU_TIMER_BASEADDR + TIMERS_TIMER8CONTROLREG_OFFSET, 0);
+    iowrite32(R_PU_TIMER_BASEADDR + TIMERS_TIMER8LOADCOUNT_OFFSET, 1);
+    iowrite32(R_PU_TIMER_BASEADDR + TIMERS_TIMER8CONTROLREG_OFFSET, 0x3u); /* enable | user mode */
+}
 
 /* Only called with the cores in warm reset, so no hart sees a half-written block. */
 static void Maxion_Set_Boot_Params(uint64_t entry, uint64_t dtb, uint64_t hartmask)
