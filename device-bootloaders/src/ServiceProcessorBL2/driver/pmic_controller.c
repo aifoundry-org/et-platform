@@ -251,6 +251,16 @@ int wait_pmic_ready(void)
 *
 ***********************************************************************/
 
+#if MAXION_MODE
+/* Keeps the host -> Maxion doorbell live during PMIC accesses (see command_dispatcher.c). */
+#include "command_dispatcher.h"
+#define PMIC_I2C_LOCK()   SP_Pmic_Window_Enter()
+#define PMIC_I2C_UNLOCK() SP_Pmic_Window_Exit()
+#else
+#define PMIC_I2C_LOCK()   portENTER_CRITICAL()
+#define PMIC_I2C_UNLOCK() portEXIT_CRITICAL()
+#endif
+
 static int get_pmic_reg(uint8_t reg, uint8_t *reg_value, uint8_t reg_size)
 {
     int retries = 3;
@@ -258,7 +268,7 @@ static int get_pmic_reg(uint8_t reg, uint8_t *reg_value, uint8_t reg_size)
 
     /* Enter critical section - Prevents the calling task to not to schedule out.
     Context switching messes the PMIC communication, hence this is required for now. */
-    portENTER_CRITICAL();
+    PMIC_I2C_LOCK();
 
     /* TODO: If the I2C interface hangs, reset it for now */
     do
@@ -279,7 +289,7 @@ static int get_pmic_reg(uint8_t reg, uint8_t *reg_value, uint8_t reg_size)
     } while ((--retries) && (status == STATUS_SUCCESS));
 
     /* Exit critical section */
-    portEXIT_CRITICAL();
+    PMIC_I2C_UNLOCK();
 
     if (STATUS_SUCCESS != status)
     {
@@ -320,7 +330,7 @@ static int set_pmic_reg(uint8_t reg, const uint8_t *value, uint8_t reg_size)
 
     /* Enter critical section - Prevents the calling task to not to schedule out.
     Context switching messes the PMIC communication, hence this is required for now. */
-    portENTER_CRITICAL();
+    PMIC_I2C_LOCK();
 
     /* TODO: If the I2C interface hangs, reset it for now */
     do
@@ -341,7 +351,7 @@ static int set_pmic_reg(uint8_t reg, const uint8_t *value, uint8_t reg_size)
     } while ((--retries) && (status == STATUS_SUCCESS));
 
     /* Exit critical section */
-    portEXIT_CRITICAL();
+    PMIC_I2C_UNLOCK();
 
     if (STATUS_SUCCESS != status)
     {

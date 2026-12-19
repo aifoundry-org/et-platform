@@ -24,6 +24,7 @@
 #if MAXION_MODE
 #include "bl2_maxion_service.h"
 #include "maxion_configuration.h"
+#include "hwinc/sp_plic.h"
 #endif
 
 #include "sp_host_iface.h"
@@ -55,6 +56,60 @@ static StaticTask_t g_mm_cmd_hdlr_ptr;
 static void mm_cmd_hdlr_task(void *pvParameters);
 static void pc_vq_task(void *pvParameters);
 
+#if MAXION_MODE
+/* PMIC register accesses take ~1.2 ms each (i2c_read busy-waits 1 ms) and the DM sampling task
+   issues them back to back every 10 ms; with all interrupts masked, host doorbells for the Maxion
+   waited up to ~1.3 ms. During a PMIC access only the host mailbox interrupt (priority 2, the
+   threshold is raised to 1) is taken, the tick stays masked and mailbox bits other than the
+   Maxion doorbell are deferred to the end of the access, so no task switch can happen. */
+static volatile uint32_t s_pmic_window;
+static uint32_t s_pmic_window_mode;
+static uint64_t s_pmic_window_mie;
+static uint32_t s_deferred_bits;
+
+void SP_Pmic_Window_Enter(void)
+{
+    uint64_t mstatus;
+    __asm__ volatile("csrr %0, mstatus" : "=r"(mstatus));
+    if ((xTaskGetSchedulerState() == taskSCHEDULER_NOT_STARTED) || !(mstatus & 0x8u))
+    {
+        portENTER_CRITICAL();
+        s_pmic_window_mode = 1;
+        return;
+    }
+    __asm__ volatile("csrci mstatus, 8" ::: "memory");
+    __asm__ volatile("csrr %0, mie" : "=r"(s_pmic_window_mie));
+    __asm__ volatile("csrc mie, %0" ::"r"(0x88ul) : "memory"); /* MTIE, MSIE */
+    iowrite32(R_SP_PLIC_BASEADDR + SPIO_PLIC_THRESHOLD_T0_ADDRESS, 1);
+    s_pmic_window = 1;
+    s_pmic_window_mode = 2;
+    __asm__ volatile("csrsi mstatus, 8" ::: "memory");
+}
+
+void SP_Pmic_Window_Exit(void)
+{
+    uint32_t bits;
+    if (s_pmic_window_mode == 1)
+    {
+        s_pmic_window_mode = 0;
+        portEXIT_CRITICAL();
+        return;
+    }
+    __asm__ volatile("csrci mstatus, 8" ::: "memory");
+    s_pmic_window = 0;
+    s_pmic_window_mode = 0;
+    iowrite32(R_SP_PLIC_BASEADDR + SPIO_PLIC_THRESHOLD_T0_ADDRESS, 0);
+    __asm__ volatile("csrw mie, %0" ::"r"(s_pmic_window_mie) : "memory");
+    bits = s_deferred_bits;
+    s_deferred_bits = 0;
+    __asm__ volatile("csrsi mstatus, 8" ::: "memory");
+    if (bits)
+    {
+        (void)xTaskNotify(g_pc_vq_task_handle, bits, eSetBits);
+    }
+}
+#endif
+
 static void vqueue_pcie_isr(void)
 {
     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
@@ -71,6 +126,11 @@ static void vqueue_pcie_isr(void)
         {
             return;
         }
+    }
+    if (s_pmic_window)
+    {
+        s_deferred_bits |= ipi_trigger & ~MAXION_HOST_DOORBELL_BIT;
+        return;
     }
 #endif
 
@@ -678,7 +738,12 @@ void launch_host_sp_command_handler(void)
     /* Launch the MDI Breakpoint notify task */
     create_dm_mdi_bp_notify_task();
 
+#if MAXION_MODE
+    /* above every other SP source (all priority 1): stays live during PMIC accesses */
+    INT_enableInterrupt(SPIO_PLIC_MBOX_HOST_INTR, 2, vqueue_pcie_isr);
+#else
     INT_enableInterrupt(SPIO_PLIC_MBOX_HOST_INTR, 1, vqueue_pcie_isr);
+#endif
 }
 
 void launch_mm_sp_command_handler(void)
