@@ -553,7 +553,7 @@ static ssize_t et_cqueue_init_all(struct et_pci_dev *et_dev, bool is_mgmt)
 	}
 
 	rv = request_irq(pci_irq_vector(et_dev->pdev, vec_idx), et_pcie_cq_isr,
-			 0,
+			 IRQF_SHARED,	/* ops CQ vector: shared with et_ethlink */
 			 devm_kasprintf(&et_dev->pdev->dev, GFP_KERNEL,
 					"%s%d_irq%ld", is_mgmt ? "mgmt" : "ops",
 					et_dev->devnum, vec_idx),
