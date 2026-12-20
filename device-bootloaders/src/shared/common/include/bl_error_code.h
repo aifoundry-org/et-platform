@@ -228,4 +228,7 @@
 #define ERROR_FW_UPDATE_IMG_REGION_CFG_DATA_WRONG_SIZE     -16021
 #define ERROR_FW_UPDATE_WRITE_CFG_REGION                   -16022
 #define ERROR_FW_UPDATE_WRITE_CFG_REGION_MEMCOMPARE        -16023
+
+/*! \def Maxion Error Codes. */
+#define ERROR_MAXION_RAIL_VOLTAGE   -17000 /* PMIC refused the Maxion rail or it reads back low */
 #endif

@@ -382,17 +382,25 @@ static void taskMain(void *pvParameters)
 
     /* The Maxion rail powers up at 600 mV; Maxion_Init raises it to the VMIN LUT voltage for
        MAXION_MAX_MHZ before the PLLs are programmed. PLL targets: 933 MHz uncore, 1 GHz core. */
-    Maxion_Init(MAXION_PLL_MHZ_933, MAXION_PLL_MHZ_1000, MAXION_MAX_MHZ);
+    status = Maxion_Init(MAXION_PLL_MHZ_933, MAXION_PLL_MHZ_1000, MAXION_MAX_MHZ);
+    if (status == SUCCESS)
+    {
+        //Fill Maxion BootRAM with current minimal boot-code
+        Maxion_Initialize_Boot_Code();
 
-    //Fill Maxion BootRAM with current minimal boot-code
-    Maxion_Initialize_Boot_Code();
+        //Let Maxion run, release core reset
+        Maxion_Reset_Warm_Core_Release();
 
-    //Let Maxion run, release core reset
-    Maxion_Reset_Warm_Core_Release();
+        vTaskDelay(1000U); //give time for memory check to be written, while Maxion is out of reset
 
-    vTaskDelay(1000U); //give time for memory check to be written, while Maxion is out of reset
-
-    Maxion_Check_If_Booted();
+        Maxion_Check_If_Booted();
+    }
+    else
+    {
+        /* Maxion_Init() logged the failing step. The Maxion is not needed for the rest of the boot:
+           keep its cores in reset and carry on. */
+        Log_Write(LOG_LEVEL_CRITICAL, "MAXION: init failed (%d), cores stay in reset\r\n", status);
+    }
 
 #endif
 

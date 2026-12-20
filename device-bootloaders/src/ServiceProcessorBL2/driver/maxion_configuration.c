@@ -154,16 +154,22 @@ void Maxion_Fill_Bootram_With_Nops(void)
     }
 }
 
-void Maxion_SetVoltage(uint8_t voltage)
+int Maxion_SetVoltage(uint8_t voltage)
 {
     const uint8_t requested = voltage;
-    const int status = pmic_set_voltage(MODULE_MAXION, voltage);
+    int status = pmic_set_voltage(MODULE_MAXION, voltage);
     US_DELAY_GENERIC(5000)
-    pmic_get_voltage(MODULE_MAXION, &voltage);
+    voltage = 0;
+    const int read_status = pmic_get_voltage(MODULE_MAXION, &voltage);
+    if (status == 0 && (read_status != 0 || voltage < requested))
+    {
+        status = ERROR_MAXION_RAIL_VOLTAGE;
+    }
     Log_Write(status == 0 ? LOG_LEVEL_CRITICAL : LOG_LEVEL_ERROR,
               "MAXION rail: requested %u mV (0x%X), status %d, readback %u mV (0x%X)\r\n",
               PMIC_MAXION_VOLTAGE_BASE + PMIC_MAXION_VOLTAGE_MULTIPLIER * requested, requested, status,
               PMIC_MAXION_VOLTAGE_BASE + PMIC_MAXION_VOLTAGE_MULTIPLIER * voltage, voltage);
+    return status;
 }
 
 /* Rail setting for running the Maxion at max_mhz: the first VMIN LUT point whose Maxion frequency
@@ -206,8 +212,13 @@ int Maxion_Init(uint8_t pllModeUncore, uint8_t pllModeCore, uint16_t maxMhz)
 {
     int status = 0;
 
-    /* The rail first: the PLLs and the uncore need the voltage for the target clock. */
-    Maxion_SetVoltage(Maxion_Voltage_For(maxMhz));
+    /* The rail first: the PLLs and the uncore need the voltage for the target clock. Below it the
+       PLLs lock only now and then and the uncore corrupts SP writes, so do not go on. */
+    status = Maxion_SetVoltage(Maxion_Voltage_For(maxMhz));
+    if (SUCCESS != status)
+    {
+        return status;
+    }
 
     Maxion_Reset_Cold_Release();
 
