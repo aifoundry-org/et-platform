@@ -52,12 +52,13 @@ foreach(BL2_BUILD_VARIANT IN ITEMS production fast-boot testframework mdi_enable
         @ONLY)
     set(LINKER_SCRIPT ${CMAKE_CURRENT_BINARY_DIR}/common/sections_${BL2_BUILD_VARIANT}.ld)
 
+    unset(MAXION_SOURCES)
     if (LINUX_MODE STREQUAL "1")
-        set(MAXION_SOURCES 
+        set(MAXION_SOURCES
            ${CMAKE_CURRENT_SOURCE_DIR}/driver/maxion_configuration.c
            ${CMAKE_CURRENT_SOURCE_DIR}/driver/emmc_controller.c
-	   ${CMAKE_CURRENT_SOURCE_DIR}/driver/mmc_gpt_reader.c
-           )
+           ${CMAKE_CURRENT_SOURCE_DIR}/driver/mmc_gpt_reader.c
+        )
     endif()
     
               
@@ -123,8 +124,11 @@ foreach(BL2_BUILD_VARIANT IN ITEMS production fast-boot testframework mdi_enable
         ${CMAKE_CURRENT_SOURCE_DIR}/services/bl2_scratch_buffer.c
         ${CMAKE_CURRENT_SOURCE_DIR}/services/minion_debug.c
         ${MAXION_SOURCES}
-        ${PROJECT_BINARY_DIR}/src/Maxion/Bootrom/maxion_bootrom.h
     )
+
+    if (LINUX_MODE STREQUAL "1")
+        add_dependencies(${TARGET_NAME}.elf maxion_boot_rom)
+    endif()
     
     target_include_directories(${TARGET_NAME}.elf
         PRIVATE
