@@ -18,31 +18,31 @@ foreach(BL2_BUILD_VARIANT IN ITEMS production fast-boot testframework mdi_enable
         # Fast Boot version
         set(FAST_BOOT 1)
         set(TEST_FRAMEWORK 0)
-        set(LINUX_MODE 0)
+        set(MAXION_MODE 0)
         set(BL2_CODE_REGION_SIZE 466K)
     elseif (BL2_BUILD_VARIANT STREQUAL "testframework")
         # Test Frame work version
         set(FAST_BOOT 0)
         set(TEST_FRAMEWORK 1)
-        set(LINUX_MODE 1) #this must be enabled in testframework because of maxion tests
+        set(MAXION_MODE 1) #this must be enabled in testframework because of maxion tests
         set(BL2_CODE_REGION_SIZE 440K)
     elseif (BL2_BUILD_VARIANT STREQUAL "production")
         # Production version
         set(FAST_BOOT 0)
         set(TEST_FRAMEWORK 0)
-        set(LINUX_MODE 0)
+        set(MAXION_MODE 0)
         set(BL2_CODE_REGION_SIZE 468K)
     elseif (BL2_BUILD_VARIANT STREQUAL "linux")
         #Linux version
         set(FAST_BOOT 0)
         set(TEST_FRAMEWORK 0)
-        set(LINUX_MODE 1)
+        set(MAXION_MODE 1)
         set(BL2_CODE_REGION_SIZE 473K)
     else()
         # Debug enabled
         set(FAST_BOOT 1)
         set(TEST_FRAMEWORK 0)
-        set(LINUX_MODE 0)
+        set(MAXION_MODE 0)
         set(BL2_CODE_REGION_SIZE 466K)
     endif()
 
@@ -53,9 +53,10 @@ foreach(BL2_BUILD_VARIANT IN ITEMS production fast-boot testframework mdi_enable
     set(LINKER_SCRIPT ${CMAKE_CURRENT_BINARY_DIR}/common/sections_${BL2_BUILD_VARIANT}.ld)
 
     unset(MAXION_SOURCES)
-    if (LINUX_MODE STREQUAL "1")
+    if (MAXION_MODE STREQUAL "1")
         set(MAXION_SOURCES
            ${CMAKE_CURRENT_SOURCE_DIR}/driver/maxion_configuration.c
+           ${CMAKE_CURRENT_SOURCE_DIR}/services/maxion_service.c
            ${CMAKE_CURRENT_SOURCE_DIR}/driver/emmc_controller.c
            ${CMAKE_CURRENT_SOURCE_DIR}/driver/mmc_gpt_reader.c
         )
@@ -126,7 +127,7 @@ foreach(BL2_BUILD_VARIANT IN ITEMS production fast-boot testframework mdi_enable
         ${MAXION_SOURCES}
     )
 
-    if (LINUX_MODE STREQUAL "1")
+    if (MAXION_MODE STREQUAL "1")
         add_dependencies(${TARGET_NAME}.elf maxion_boot_rom)
     endif()
     
@@ -135,6 +136,7 @@ foreach(BL2_BUILD_VARIANT IN ITEMS production fast-boot testframework mdi_enable
             $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
             $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/include>
             $<BUILD_INTERFACE:${PROJECT_BINARY_DIR}/src/Maxion/Bootrom>
+            $<BUILD_INTERFACE:${PROJECT_SOURCE_DIR}/src/Maxion/Bootrom>
             $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}/esperanto-fw>
     )
     target_compile_definitions(${TARGET_NAME}.elf
@@ -142,7 +144,7 @@ foreach(BL2_BUILD_VARIANT IN ITEMS production fast-boot testframework mdi_enable
             -DBL2_VARIANT="${BL2_BUILD_VARIANT}"
             -DFAST_BOOT=${FAST_BOOT}
             -DTEST_FRAMEWORK=${TEST_FRAMEWORK}
-            -DLINUX_MODE=${LINUX_MODE}
+            -DMAXION_MODE=${MAXION_MODE}
     )
     target_link_libraries(${TARGET_NAME}.elf
         PRIVATE

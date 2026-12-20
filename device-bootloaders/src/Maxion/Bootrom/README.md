@@ -2,8 +2,8 @@
 
 SP BL2 copies this stub to the Maxion boot RAM at `0x10000` before it releases
 the cores. The stub leaves debug mode, reports to the SP mailbox and UART1, and
-hands off to the next stage. See `maxion_stub_layout.h` for the parameter
-block and mailbox layout.
+hands off to the next stage. See `doc/Maxion/MaxionBringup.md` for the boot
+flow, and `maxion_stub_layout.h` for the parameter block and mailbox layout.
 
 ## Split
 

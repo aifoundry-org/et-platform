@@ -115,6 +115,7 @@ enum DM_CMD
     DM_CMD_SET_VMIN_LUT = 72,                           /**<  */
     DM_CMD_GET_VMIN_LUT = 73,                           /**<  */
     DM_CMD_GET_ASIC_PVT_SAMPLES = 74,                   /**< Disaggregated PVT (temp/process/voltage) samples */
+    DM_CMD_MAXION_CTL = 75,                             /**< Control ET-Maxion boot (BL2 with MAXION_MODE enabled) */
     DM_CMD_MDI_BEGIN = 128,                             /**<  */
     DM_CMD_MDI_SELECT_HART = 128,                       /**<  */
     DM_CMD_MDI_UNSELECT_HART = 129,                     /**<  */
@@ -313,6 +314,21 @@ enum PVT_SAMPLE_GROUP
     PVT_SAMPLE_GROUP_PSHIRE_VM = 5,   /**< PCIe Shire voltage monitors, 1 entry of 6 words: pshr, noc x (cur,hi,lo) */
     PVT_SAMPLE_GROUP_HILO_RESET = 6,  /**< Reset all high/low latches; no data returned */
     PVT_SAMPLE_GROUP_MAX = 7,         /**<  */
+};
+
+typedef uint8_t maxion_ctl_op_e;
+/*! \enum MAXION_CTL_OP
+    \brief Operation selector for DM_CMD_MAXION_CTL
+*/
+enum MAXION_CTL_OP
+{
+    MAXION_CTL_OP_STATUS = 0, /**< Only report (reset state, boot parameters, boot-stub mailbox) */
+    MAXION_CTL_OP_STOP = 1,   /**< Hold the four cores in warm reset and write back + invalidate their L2 (the I/O-shire cache);
+                                   stage a new image through BAR0 AFTER this, not before */
+    MAXION_CTL_OP_START = 2,  /**< STOP, then install the boot stub + parameter block, release the cores, wake the harts in
+                                   hartmask and report at once; poll STATUS for the hart stages. Fails without touching the
+                                   cores if entry == 0 */
+    MAXION_CTL_OP_MAX = 3,    /**< Number of operations */
 };
 
 typedef uint8_t mdi_hart_selection_flag_e;
