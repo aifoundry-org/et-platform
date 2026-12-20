@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Deprecated
 ### Removed
 ### Fixed
+- `Maxion_Reset_Cold_Assert()` / `Maxion_Reset_Warm_Uncore_Assert()` cleared the wrong bit.
 ### Security
 
 ## [0.21.0] - 2024-09-25
