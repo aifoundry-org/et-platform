@@ -42,6 +42,14 @@ memory or authenticate a host-staged payload.
 4. Wait, then check `STATUS` and the UART console. `START` success is not
    proof that the payload booted.
 
+`et-maxion` (installed to `bin/` with the other host tools) does these steps
+for you: `et-maxion boot IMAGE` stops the cores, writes every image through
+BAR0 and reads it back, then sends `START`. An ELF image is loaded by its
+`PT_LOAD` segments, with BSS zero-filled, and `START` uses its entry point, so
+a fixed-address ELF needs no address or `--entry`. A raw binary takes
+`IMAGE@ADDR` and `--entry`. Run `et-maxion boot --help` for the rules on
+relocatable ELFs and extra images such as a DTB.
+
 At handoff, `a0` is the raw `mhartid`, `a1` is the DTB address from `START`
 (zero if the payload embeds its DTB), and `a2` points to the stub parameter
 block. The payload runs in machine mode.
@@ -65,7 +73,8 @@ report payload progress.
   the lab cards; the rail powers up at 600 mV, where the PLLs lock only now and
   then and SP writes into the boot RAM read back corrupted). The SP console
   prints the requested and read-back rail. If the rail or a PLL fails, BL2
-  keeps the cores in reset and `START` returns that error. BL2 reports raw CLINT ticks, not a calibrated rate; with the uncore at
+  keeps the cores in reset and `START` returns that error (`et-maxion` names
+  it). BL2 reports raw CLINT ticks, not a calibrated rate; with the uncore at
   933 MHz the CLINT runs at 9.33 MHz.
 - Neither the payload nor OpenSBI's relocated DTB is reserved from the host
   allocator by this code. Do not run SDK workloads or perform an OTA update
