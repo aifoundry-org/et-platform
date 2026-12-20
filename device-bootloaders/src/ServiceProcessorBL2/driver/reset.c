@@ -141,15 +141,17 @@ void Maxion_Reset_Cold_Release(void)
 void Maxion_Reset_Cold_Assert(void)
 {
     uint32_t rwVal = ioread32(R_SP_CRU_BASEADDR + RESET_MANAGER_RM_MAX_COLD_OFFSET);
+    /* rm_max_cold.rstn is bit 0 (the old code cleared the warm-core bit 4 here) */
     iowrite32(R_SP_CRU_BASEADDR + RESET_MANAGER_RM_MAX_COLD_OFFSET,
-              (rwVal & ~(uint32_t)(RESET_MANAGER_RM_MAX_WARM_CORE_RSTN_SET(1))));
+              (rwVal & ~(uint32_t)(RESET_MANAGER_RM_MAX_COLD_RSTN_SET(1))));
 }
 
 void Maxion_Reset_Warm_Uncore_Assert(void)
 {
     uint32_t rwVal = ioread32(R_SP_CRU_BASEADDR + RESET_MANAGER_RM_MAX_WARM_OFFSET);
+    /* rm_max_warm.uncore_rstn is bit 0 (the old code cleared core bit 4 here) */
     iowrite32(R_SP_CRU_BASEADDR + RESET_MANAGER_RM_MAX_WARM_OFFSET,
-              (rwVal & ~(uint32_t)(RESET_MANAGER_RM_MAX_WARM_CORE_RSTN_SET(1))));
+              (rwVal & ~(uint32_t)(RESET_MANAGER_RM_MAX_WARM_UNCORE_RSTN_SET(1))));
 }
 
 void Maxion_Reset_Warm_Uncore_Release(void)
