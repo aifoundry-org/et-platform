@@ -1594,4 +1594,72 @@ struct device_mgmt_pvt_samples_rsp_t
     struct pvt_samples_t samples;         /**< Samples */
 } __attribute__((packed, aligned(8)));
 
+/*! \struct maxion_ctl_req_t
+    \brief Request for DM_CMD_MAXION_CTL (see enum MAXION_CTL_OP). 18 bytes; the aligned(8)
+    command around it is padded to 32 bytes, and BL2 accepts only that size.
+*/
+struct maxion_ctl_req_t
+{
+    uint64_t entry;        /**< START: next-stage entry (device address), must be nonzero */
+    uint64_t dtb;          /**< START: a1 for the next stage (0 = DTB embedded in the next stage) */
+    maxion_ctl_op_e op;    /**< enum MAXION_CTL_OP */
+    uint8_t hartmask;      /**< START: harts allowed into the next stage. Bit n selects hart slot n
+                                (mhartid & 3). */
+} __attribute__((packed));
+
+/*! \struct maxion_mailbox_t
+    \brief Snapshot of the Maxion-to-SP mailbox at 0x30000000, as written by the boot stub
+    (src/Maxion/Bootrom/maxion_stub_layout.h). BL2 clears it before it releases the cores.
+    Reads are not atomic with respect to the running harts.
+*/
+struct maxion_mailbox_t
+{
+    uint32_t stage[4];     /**< +0x00 per hart slot: 1 entered (debug mode), 2 running, 3 primary ready, 4 handing off */
+    uint32_t trap_count;   /**< +0x10 traps taken inside the stub; written after the record below */
+    uint32_t trap_hart;    /**< +0x14 mhartid of the last trap */
+    uint64_t trap_cause;   /**< +0x18 mcause */
+    uint64_t trap_epc;     /**< +0x20 mepc */
+    uint64_t trap_tval;    /**< +0x28 mtval */
+    uint64_t probe;        /**< +0x30 first 8 bytes at the entry address, as hart slot 0 read them */
+    uint64_t mtime_boot;   /**< +0x38 CLINT mtime when slot 0 ran */
+    uint64_t misa;         /**< +0x40 slot 0 ID registers */
+    uint64_t mvendorid;    /**< +0x48 */
+    uint64_t marchid;      /**< +0x50 */
+    uint64_t mimpid;       /**< +0x58 */
+    uint32_t payload[8];   /**< +0x60 free for the next stage; neither BL2 nor the stub writes it after the clear */
+} __attribute__((packed));
+
+/*! \struct maxion_status_t
+    \brief Maxion state returned by every DM_CMD_MAXION_CTL
+*/
+struct maxion_status_t
+{
+    uint32_t rm_max_warm;  /**< R_SP_CRU rm_max_warm: bit 0 uncore, bits 7:4 core 0..3, bit 12 debug module (1 = out of reset) */
+    uint32_t rm_max_cold;  /**< R_SP_CRU rm_max_cold: bit 0 (1 = out of reset) */
+    uint64_t mtime;        /**< Raw CLINT mtime when the response was built */
+    uint64_t entry;        /**< Boot parameters as read back from the boot RAM when the response was built:
+                                the last START, 0 after cold boot or when the magic is gone (the payload
+                                may overwrite them). Not proof the harts got there: see mailbox.stage. */
+    uint64_t hartmask;     /**< Hart mask from the same boot parameters */
+    struct maxion_mailbox_t mailbox; /**< Boot stub mailbox */
+} __attribute__((packed));
+
+/*! \struct device_mgmt_maxion_ctl_cmd_t
+    \brief Command to stop/start/query the Maxion cores
+*/
+struct device_mgmt_maxion_ctl_cmd_t
+{
+    dev_mgmt_cmd_header_t command_info; /**< Command header */
+    struct maxion_ctl_req_t req;        /**< Request */
+} __attribute__((packed, aligned(8)));
+
+/*! \struct device_mgmt_maxion_ctl_rsp_t
+    \brief Response of DM_CMD_MAXION_CTL
+*/
+struct device_mgmt_maxion_ctl_rsp_t
+{
+    struct dev_mgmt_rsp_header_t rsp_hdr; /**< Response header */
+    struct maxion_status_t status;        /**< Maxion state after the operation */
+} __attribute__((packed, aligned(8)));
+
 #endif /* ET_DEVICE_MGMT_API_RPC_TYPES_H */

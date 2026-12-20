@@ -231,4 +231,5 @@
 
 /*! \def Maxion Error Codes. */
 #define ERROR_MAXION_RAIL_VOLTAGE   -17000 /* PMIC refused the Maxion rail or it reads back low */
+#define ERROR_MAXION_NOT_CLOCKED    -17001 /* Maxion_Init() did not complete; the cores stay in reset */
 #endif
