@@ -137,3 +137,25 @@ In addition, you can use docker compose via the [docker-compose.yaml](docker-com
 
 **Note:** When building via Docker, whether `docker build` or compose, you **must** execute the command from he
 root of the repository, as the docker context needs to include all the source code.
+
+### Ubuntu 24.04 release packages
+
+Every push to `master` starts the GitHub Actions packaging workflow
+([`.github/workflows/release.yml`](.github/workflows/release.yml)). On a successful
+native Ubuntu 24.04 build and simulator smoke test, it creates an annotated tag
+and a GitHub release containing:
+
+- `et-soc1-dkms`: the ET-SOC1 kernel driver source, built for the target kernel
+  by DKMS when installed (kernel headers and a suitable compiler are required).
+- `et-platform`: the complete `/opt/et` installation, including the RISC-V
+  toolchain, libraries, firmware and tools.
+- `SHA256SUMS` for the `.deb` files.
+
+The tag is `v0.<commit-count>.9<octal-short-sha>`, using the same scheme as the
+Shelley release workflow; both Debian packages use that version without the `v`.
+Build and test failures do not create a release. Packages target Ubuntu 24.04
+on the build runner's architecture; they are not tested on other distributions
+or physical ET-SOC1 hardware in CI. Kernel module signing or Secure Boot setup
+may be needed on the target system. The repository's GitHub Actions token must
+be allowed to write repository contents for the release job to create tags and
+releases.

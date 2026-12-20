@@ -1,0 +1,138 @@
+name: Package and release
+
+on:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Build Ubuntu 24.04 packages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Calculate release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          count=$(git rev-list --count HEAD)
+          full_sha=$(git rev-parse HEAD)
+          short_sha=${full_sha:0:6}
+          sha_octal=$(printf '%o' "0x${short_sha}")
+          version="0.${count}.9${sha_octal}"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            autoconf automake autotools-dev curl jq xz-utils python3 python3-pip python3-tomli \
+            libmpc-dev libmpfr-dev libgmp-dev gawk build-essential bison flex texinfo gperf \
+            libtool patchutils bc zlib1g-dev libexpat-dev ninja-build git cmake libglib2.0-dev \
+            libslirp-dev dos2unix pkg-config libjson-c-dev libgtest-dev libgoogle-glog-dev \
+            libgflags-dev libgmock-dev lz4 liblz4-dev libboost-all-dev libcap-dev libcap2-bin \
+            doxygen graphviz nlohmann-json3-dev python3-sphinx python3-sphinx-rtd-theme \
+            python3-breathe python3-jsonschema libfmt-dev libfftw3-dev xxd file dpkg-dev dkms linux-headers-generic
+
+      - name: Test package builders
+        run: packaging/tests/test-packages.sh
+
+      - name: Install ET toolchain
+        run: |
+          sudo mkdir -p /opt/et
+          sudo chown "$(id -u):$(id -g)" /opt/et
+          docker/get_toolchain.sh --force false --install-deps false \
+            --repo aifoundry-org/riscv-gnu-toolchain --install-dir /opt/et \
+            --base-distro ubuntu --distro-version 24.04 --arch rv64imfc --abi lp64f
+          echo /opt/et/bin >> "$GITHUB_PATH"
+
+      - name: Build and install ET Platform
+        run: |
+          cmake -S . -B build -DTOOLCHAIN_DIR=/opt/et -DCMAKE_INSTALL_PREFIX=/opt/et
+          cmake --build build --parallel 4
+
+      - name: Smoke test simulator
+        run: /opt/et/bin/it_test_code_loading
+
+      - name: Build Debian packages
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          packaging/platform/build.sh "$VERSION" /opt/et dist
+          packaging/driver/build.sh "$VERSION" dist
+          for deb in dist/*.deb; do
+            test "$(dpkg-deb -f "$deb" Version)" = "$VERSION"
+          done
+          (cd dist && sha256sum ./*.deb > SHA256SUMS)
+
+      - name: Compile packaged driver against Ubuntu kernel headers
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d)
+          trap 'rm -rf "$root"' EXIT
+          dpkg-deb -x dist/et-soc1-dkms_"$VERSION"_all.deb "$root"
+          headers=$(find /usr/src -maxdepth 1 -type d -name 'linux-headers-*-generic' | sort -V | tail -n 1)
+          test -n "$headers"
+          make -C "$headers" M="$root/usr/src/et-soc1-$VERSION" modules
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: debian-packages
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Tag and publish release
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: debian-packages
+          path: dist
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.package.outputs.tag }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c SHA256SUMS)
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            test "$(git rev-list -n 1 "$TAG")" = "$GITHUB_SHA" || {
+              echo "Tag $TAG already points to a different commit" >&2; exit 1;
+            }
+          else
+            git tag -a "$TAG" "$GITHUB_SHA" -m "Release $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.deb dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" \
+              --notes "Ubuntu 24.04 packages for ET Platform $VERSION (commit $GITHUB_SHA)." \
+              dist/*.deb dist/SHA256SUMS
+          fi
