@@ -256,8 +256,9 @@ void Maxion_Initialize_Boot_Code(void)
 
 void Maxion_Check_If_Booted(void)
 {
+    /* Hart 0's stage word in the boot stub mailbox: 3 once it printed its banner */
     volatile uint32_t *pCheck = (uint32_t *)(R_PU_MBOX_MX_SP_BASEADDR);
-    if (*pCheck == 0xDEADBEEF)
+    if (*pCheck >= 3)
     {
         Log_Write(LOG_LEVEL_CRITICAL, "MAXION has booted!\r\n");
     }
