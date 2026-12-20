@@ -156,10 +156,40 @@ void Maxion_Fill_Bootram_With_Nops(void)
 
 void Maxion_SetVoltage(uint8_t voltage)
 {
-    pmic_set_voltage(MODULE_MAXION, voltage);
+    const uint8_t requested = voltage;
+    const int status = pmic_set_voltage(MODULE_MAXION, voltage);
     US_DELAY_GENERIC(5000)
     pmic_get_voltage(MODULE_MAXION, &voltage);
-    Log_Write(LOG_LEVEL_INFO, "Overriding MAXION -> 850mV(0x%X)\n", voltage);
+    Log_Write(status == 0 ? LOG_LEVEL_CRITICAL : LOG_LEVEL_ERROR,
+              "MAXION rail: requested %u mV (0x%X), status %d, readback %u mV (0x%X)\r\n",
+              PMIC_MAXION_VOLTAGE_BASE + PMIC_MAXION_VOLTAGE_MULTIPLIER * requested, requested, status,
+              PMIC_MAXION_VOLTAGE_BASE + PMIC_MAXION_VOLTAGE_MULTIPLIER * voltage, voltage);
+}
+
+/* Rail setting for running the Maxion at max_mhz: the first VMIN LUT point whose Maxion frequency
+   covers max_mhz. Point 0 is the LUT's lowest frequency (600 MHz @ 600 mV on fleet cards), far too
+   low for 933/1000 MHz: there the PLLs lock only now and then and SP writes into the boot RAM read
+   back corrupted. Without a valid LUT or a covering point, use the nominal default. */
+static uint8_t Maxion_Voltage_For(uint16_t max_mhz)
+{
+    const ESPERANTO_VMIN_LUT_SINGLE_POINT_t *lut =
+        get_service_processor_bl2_data()->flash_fs_bl2_info.asset_config_data.persistent_config.vmin_lut;
+
+    if (Thermal_Pwr_Mgmt_Validate_Vmin_Lut((const char *)lut) != STATUS_SUCCESS)
+    {
+        Log_Write(LOG_LEVEL_WARNING,
+                  "Invalid VMIN LUT! System will use predefined default boot voltages!\n");
+        return MXN_DEFAULT_BOOT_VOLTAGE;
+    }
+    for (uint32_t i = 0; i < NUMBER_OF_VMIN_LUT_POINTS; i++)
+    {
+        if (lut[i].mxn.freq >= max_mhz && lut[i].mxn.volt != 0)
+        {
+            return lut[i].mxn.volt;
+        }
+    }
+    Log_Write(LOG_LEVEL_WARNING, "VMIN LUT has no Maxion point for %u MHz, using the default\n", max_mhz);
+    return MXN_DEFAULT_BOOT_VOLTAGE;
 }
 
 int Maxion_Configure_PLL_Core(uint8_t mode)
@@ -172,24 +202,12 @@ int Maxion_Configure_PLL_Uncore(uint8_t mode)
     return configure_maxion_pll_uncore(mode);
 }
 
-int Maxion_Init(uint8_t pllModeUncore, uint8_t pllModeCore)
+int Maxion_Init(uint8_t pllModeUncore, uint8_t pllModeCore, uint16_t maxMhz)
 {
     int status = 0;
 
-    /* Setting the MAXION voltages */
-    if (Thermal_Pwr_Mgmt_Validate_Vmin_Lut((const char *)&(
-            get_service_processor_bl2_data()
-                ->flash_fs_bl2_info.asset_config_data.persistent_config.vmin_lut[0])) ==
-        STATUS_SUCCESS)
-    {
-        Maxion_SetVoltage(flash_fs_get_mxn_boot_voltage());
-    }
-    else
-    {
-        Log_Write(LOG_LEVEL_WARNING,
-                  "Invalid VMIN LUT! System will use predefined default boot voltages!\n");
-        Maxion_SetVoltage(MXN_DEFAULT_BOOT_VOLTAGE);
-    }
+    /* The rail first: the PLLs and the uncore need the voltage for the target clock. */
+    Maxion_SetVoltage(Maxion_Voltage_For(maxMhz));
 
     Maxion_Reset_Cold_Release();
 
